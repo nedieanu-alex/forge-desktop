@@ -21,7 +21,10 @@
 </p>
 
 <p align="center">
-  <img src="assets/tour.webp" width="100%" alt="A tour of Forge: a lead and its heads, one head up close, source control with the git graph, the planner, an SEO audit and automations">
+  <picture>
+    <source type="image/avif" srcset="assets/tour.avif">
+    <img src="assets/tour.webp" width="100%" alt="A tour of Forge: a lead and its heads, one head up close, source control with the git graph, the planner, an SEO audit and automations">
+  </picture>
 </p>
 <p align="center"><sub>Real screens from the app, filled with sample data.</sub></p>
 
@@ -40,7 +43,7 @@ Pick **Hydra** in the message box and one agent becomes the lead. It plans the w
 <table>
   <tr>
     <td width="50%" valign="top"><h3>⚒️ Agents that ask first</h3>You choose how much they may do alone. Commands show up on a card with the exact text, and only you can allow them.</td>
-    <td width="50%" valign="top"><h3>🧠 It knows your code</h3>A built-in code index reads your project and keeps up with your edits, so agents spend less time searching.</td>
+    <td width="50%" valign="top"><h3>🧠 It knows your code</h3>The built-in 3D index hands agents the right code, so they search less. <a href="#the-3d-index">More below</a>.</td>
   </tr>
   <tr>
     <td valign="top"><h3>📝 A real workspace</h3>Editor, terminal, search, source control and a git graph, next to the conversation.</td>
@@ -59,6 +62,21 @@ Pick **Hydra** in the message box and one agent becomes the lead. It plans the w
     <td valign="top"><h3>⏪ Undo for agents</h3>Checkpoints let you rewind a session to how things were before.</td>
   </tr>
 </table>
+
+## The 3D index
+
+> [!WARNING]
+> **Work in progress.** The index is on by default and usable today, but it is still being tuned. It can miss things, and it may change between versions.
+
+Before an agent can change your code, it has to find the right parts of it. The 3D index is Forge's own engine for that. Forge builds it on your computer, and it looks at every piece of code in three ways:
+
+| | |
+|---|---|
+| **Structure** | what calls it, what it uses and where it lives |
+| **Meaning** | what its names and words are about |
+| **Time** | what changed recently, and what this session already looked at |
+
+Then it answers like a map. You get the full source where the question points, only signatures a little further out, and just names beyond that. The agent can zoom in on anything, and Forge remembers what it has already shown.
 
 ## Works with
 
