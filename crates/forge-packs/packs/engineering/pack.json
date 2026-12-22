@@ -1,0 +1,11 @@
+{
+  "id": "engineering",
+  "label": "Engineering",
+  "description": "Plan, write, review and test code the careful way.",
+  "source": "pstack",
+  "url": "https://github.com/cursor/plugins/tree/main/pstack",
+  "licence": "MIT",
+  "version": "0.15.51",
+  "note": "Text by Lauren Tan from pstack, shortened and adapted for Forge.",
+  "icon": "bolt"
+}

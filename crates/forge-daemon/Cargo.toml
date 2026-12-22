@@ -1,0 +1,49 @@
+[package]
+name = "forge-daemon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+dev-ui-drive = []
+remote-test = []
+
+
+
+[dependencies]
+forge-core.workspace = true
+forge-canvas.workspace = true
+forge-browser = { path = "../forge-browser" }
+forge-paths.workspace = true
+forge-store.workspace = true
+forge-engines = { path = "../forge-engines" }
+forge-evidence.workspace = true
+forge-seo.workspace = true
+forge-auto.workspace = true
+forge-remote.workspace = true
+futures-util.workspace = true
+forge-git = { path = "../forge-git" }
+forge-hydra = { path = "../forge-hydra" }
+forge-index = { path = "../forge-index" }
+forge-index3d.workspace = true
+forge-install = { path = "../forge-install" }
+forge-mcp.workspace = true
+forge-packs.workspace = true
+forge-plugin-api.workspace = true
+forge-plugins.workspace = true
+forge-themes.workspace = true
+forge-vault = { path = "../forge-vault" }
+reqwest.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+

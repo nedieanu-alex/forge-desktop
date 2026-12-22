@@ -1,0 +1,1182 @@
+use egui::{Key, Modifiers};
+use forge_core::agent::TurnId;
+use forge_core::ipc_activity::{ActivityEnd, ProjectActivity};
+use forge_core::{Project, ProjectId, SessionId};
+
+use super::data;
+use super::{Env, ONE, Scene, Size, Step, THREE, Themes};
+use crate::Shell;
+use crate::agent::queue::QueuedMessage;
+use crate::automations::{Dialog, Do, Mode};
+use crate::ide::LayoutMode;
+use crate::notify::{Notice, NoticeKind};
+use crate::settings::Page;
+use crate::shell::{CloseReport, RunningWork, UnsavedFile};
+
+const CTRL: Modifiers = Modifiers::COMMAND;
+
+const fn scene(
+    name: &'static str,
+    sizes: &'static [Size],
+    themes: Themes,
+    setup: fn(&mut Shell, &Env, usize),
+    steps: &'static [Step],
+) -> Scene {
+    Scene {
+        name,
+        sizes,
+        themes,
+        setup,
+        steps,
+        arg: 0,
+        real: false,
+    }
+}
+
+const fn real(mut scene: Scene) -> Scene {
+    scene.real = true;
+    scene
+}
+
+const fn arg(mut scene: Scene, arg: usize) -> Scene {
+    scene.arg = arg;
+    scene
+}
+
+fn agentic(shell: &mut Shell) {
+    shell.set_layout_mode(LayoutMode::Agentic);
+}
+
+fn agent(shell: &mut Shell, _: &Env, _: usize) {
+    agentic(shell);
+    data::rich_transcript(shell.agent_state_mut());
+}
+
+fn agent_lead_chat(shell: &mut Shell, _: &Env, _: usize) {
+    agentic(shell);
+    data::lead_chat(shell.agent_state_mut());
+    data::expand_delegations(shell.agent_state_mut());
+}
+
+fn ide_usage(shell: &mut Shell, env: &Env, arg: usize) {
+    ide_panel_hidden(shell, env, arg);
+    shell.open_sample_usage();
+}
+
+fn ide_usage_tokens(shell: &mut Shell, env: &Env, arg: usize) {
+    ide_panel_hidden(shell, env, arg);
+    shell.open_sample_usage_tokens();
+}
+
+fn ide_lead_chat(shell: &mut Shell, env: &Env, arg: usize) {
+    ide(shell, env, arg);
+    data::lead_chat(shell.agent_state_mut());
+}
+
+fn agent_composer(shell: &mut Shell, _: &Env, _: usize) {
+    agentic(shell);
+    data::rich_transcript(shell.agent_state_mut());
+    let long = "Please rework the pagination so that the page number lives in the address bar, survives a reload, and is clamped to the last page. Keep the old query parameter working for a release. Add tests for the clamp and for the empty list, update the README section about routes, and do not touch the admin screens at all.\n\nAfter that, run the whole suite and tell me which tests were flaky.";
+    shell.agent_state_mut().ui_for(SessionId(1)).draft = long.to_owned();
+    let state = shell.agent_state_mut();
+    let ui = state.ui_for(SessionId(1));
+    ui.running_turn = Some(TurnId(9));
+    ui.running_since_ms = Some(forge_core::now_ms().max(0) as u64 - 95_000);
+    for prompt in [
+        "And also update the changelog.",
+        "Then bump the minor version and tag it, but only when the whole suite is green on a clean checkout of the branch.",
+    ] {
+        ui.queue.push(
+            QueuedMessage {
+                prompt: prompt.to_owned(),
+                attachments: Vec::new(),
+            },
+            Some(TurnId(9)),
+        );
+    }
+}
+
+fn composer_cap(shell: &mut Shell, _: &Env, _: usize) {
+    agentic(shell);
+    data::rich_transcript(shell.agent_state_mut());
+    shell.agent_state_mut().ui_for(SessionId(1)).draft = data::tall_draft();
+}
+
+fn agent_sessions(shell: &mut Shell, _: &Env, _: usize) {
+    agentic(shell);
+    data::many_sessions(shell.agent_state_mut(), 60);
+}
+
+fn agent_heads_diff(shell: &mut Shell, _: &Env, _: usize) {
+    agentic(shell);
+    shell.open_sample_heads_diff();
+}
+
+fn agent_head(shell: &mut Shell, _: &Env, _: usize) {
+    agentic(shell);
+    shell.open_sample_head();
+    data::head_transcript(shell.agent_state_mut(), SessionId(21));
+}
+
+fn agent_head_diff(shell: &mut Shell, _: &Env, _: usize) {
+    agentic(shell);
+    shell.open_sample_heads_diff();
+    data::head_transcript(shell.agent_state_mut(), SessionId(21));
+}
+
+fn ide_team(shell: &mut Shell, _: &Env, _: usize) {
+    shell.set_layout_mode(LayoutMode::Ide);
+    shell.set_right_tab_for_test(crate::ide::right::RightTab::Team);
+}
+
+fn agent_approvals(shell: &mut Shell, _: &Env, _: usize) {
+    agentic(shell);
+    shell.open_sample_approvals();
+}
+
+fn agent_approvals_rule(shell: &mut Shell, env: &Env, step: usize) {
+    agent_approvals(shell, env, step);
+    let approvals = &mut shell.agent_state_mut().approvals;
+    if let Some(id) = approvals.rows().first().map(|row| row.view.id) {
+        approvals.toggle_rule(id);
+    }
+}
+
+fn stand(shell: &mut Shell, action: &str) {
+    let state = shell.agent_state_mut();
+    let (Some(project), Some(session)) = (state.project.as_ref(), state.selected) else {
+        return;
+    };
+    let rule = forge_core::views_m8::RuleRow {
+        id: forge_core::ipc_m8::RuleId(1),
+        action: action.to_owned(),
+        project: project.id,
+        role: None,
+        session: Some(session),
+        expires_ms: None,
+        created_ms: 0,
+        created_by: "user".to_owned(),
+    };
+    state.approvals.allow.add(rule);
+}
+
+fn agent_allow_all(shell: &mut Shell, _: &Env, _: usize) {
+    agentic(shell);
+    stand(shell, forge_core::surface::approval::EVERYTHING);
+}
+
+fn agent_auto(shell: &mut Shell, _: &Env, _: usize) {
+    agentic(shell);
+    stand(shell, forge_core::surface::approval::AUTO);
+}
+
+fn agent_context(shell: &mut Shell, _: &Env, _: usize) {
+    agentic(shell);
+    data::context(shell.agent_state_mut());
+}
+
+fn ide_allow_all(shell: &mut Shell, env: &Env, arg: usize) {
+    ide(shell, env, arg);
+    stand(shell, forge_core::surface::approval::EVERYTHING);
+}
+
+fn ide(shell: &mut Shell, env: &Env, _: usize) {
+    let root = env.project();
+    if let Some(project) = shell.agent_state_mut().project.as_mut() {
+        project.root = root;
+    }
+    shell.set_layout_mode(LayoutMode::Ide);
+}
+
+fn ide_panel_hidden(shell: &mut Shell, env: &Env, arg: usize) {
+    ide(shell, env, arg);
+    shell.set_left_panel_visible(false);
+}
+
+fn ide_sessions(shell: &mut Shell, env: &Env, arg: usize) {
+    ide(shell, env, arg);
+    shell.set_side_item(Some(crate::rail::RailItem::Sessions));
+}
+
+fn ide_stress(shell: &mut Shell, env: &Env, arg: usize) {
+    ide(shell, env, arg);
+    if let Some(project) = shell.agent_state_mut().project.as_mut() {
+        project.name = data::LONG_PROJECT.to_owned();
+    }
+    shell.agent_state_mut().branch = Some(data::LONG_BRANCH.to_owned());
+}
+
+fn open(shell: &mut Shell, env: &Env, names: &[&str]) {
+    let root = env.project();
+    for name in names {
+        let _ = shell.open_ide_file_for_test(root.join(name));
+    }
+}
+
+fn open_two(shell: &mut Shell, env: &Env) {
+    open(shell, env, &["README.md", "src/lib/posts.ts"]);
+}
+
+fn open_many(shell: &mut Shell, env: &Env) {
+    let names: Vec<String> = (1..=24)
+        .map(|n| format!("src/components/Item{n:02}.tsx"))
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    open(shell, env, &names);
+    open(shell, env, &["src/lib/posts.ts"]);
+}
+
+fn open_stress(shell: &mut Shell, env: &Env) {
+    let _ = std::fs::write(
+        env.project().join("src/emoji-notes.md"),
+        format!(
+            "# {}\n\nlet ship = \"{}\"; // {}\n",
+            data::EMOJI,
+            data::EMOJI,
+            data::EMOJI
+        ),
+    );
+    open(
+        shell,
+        env,
+        &[
+            "src/日本語のファイル.ts",
+            "src/Știri-țară.md",
+            "src/a-very-long-file-name-that-keeps-going-for-the-tab-bar-and-the-explorer.ts",
+            "src/lib/posts.ts",
+            "src/emoji-notes.md",
+        ],
+    );
+}
+
+fn open_conflict(shell: &mut Shell, env: &Env) {
+    let _ = std::fs::write(
+        env.project().join("src/conflict.ts"),
+        "export const first = 1;\nexport const second = 2;\n",
+    );
+    open(shell, env, &["src/conflict.ts"]);
+}
+
+fn change_on_disk(_: &mut Shell, env: &Env) {
+    let _ = std::fs::write(
+        env.project().join("src/conflict.ts"),
+        "// changed on disk by someone else\n",
+    );
+}
+
+fn browser(shell: &mut Shell, _: &Env, _: usize) {
+    agentic(shell);
+    shell.open_sample_browser();
+    shell.set_browser_port(Box::new(crate::browser::FakeBrowserPort::sample()));
+}
+
+fn browser_empty(shell: &mut Shell, _: &Env, _: usize) {
+    agentic(shell);
+    shell.open_sample_browser_empty();
+    shell.set_browser_port(Box::new(crate::browser::FakeBrowserPort::new()));
+}
+
+fn artifacts(shell: &mut Shell, _: &Env, _: usize) {
+    shell.open_artifacts();
+    shell.artifacts_mut().loaded = true;
+}
+
+fn planner(shell: &mut Shell, env: &Env, stress: usize) {
+    shell.set_port(Box::new(
+        env.fake_port()
+            .with_engines(crate::sample::engines())
+            .with_read("planner.cards", data::planner_cards(stress == 1))
+            .with_read("planner.card", data::planner_card()),
+    ));
+    shell.open_planner();
+}
+
+fn planner_done(shell: &mut Shell, env: &Env, _: usize) {
+    shell.set_port(Box::new(
+        env.fake_port()
+            .with_engines(crate::sample::engines())
+            .with_read("planner.cards", data::planner_cards(false))
+            .with_read("planner.card", data::planner_done_card()),
+    ));
+    shell.open_planner();
+}
+
+fn seo(shell: &mut Shell, _: &Env, _: usize) {
+    shell.open_sample_seo();
+}
+
+const DEEP_SIZES: &[Size] = &[(1280, 720), (1024, 640), (1920, 1080)];
+
+fn seo_deep(shell: &mut Shell, _: &Env, shown: usize) {
+    use crate::seo::sample::DeepSample;
+    shell.open_sample_seo();
+    shell.seo_mut().show_sample_deep(match shown {
+        1 => DeepSample::Empty,
+        2 => DeepSample::Running,
+        3 => DeepSample::Compare,
+        _ => DeepSample::Report,
+    });
+}
+
+fn automations(shell: &mut Shell, _: &Env, _: usize) {
+    shell.open_sample_automations();
+    let order = [
+        crate::automations::sample::UPDATE,
+        "review-prs",
+        "weekly-audit",
+        crate::automations::sample::RELEASE,
+    ];
+    let state = shell.automations_mut();
+    state
+        .entries
+        .retain(|entry| order.contains(&entry.row.slug.as_str()));
+    state.entries.sort_by_key(|entry| {
+        order
+            .iter()
+            .position(|slug| *slug == entry.row.slug.as_str())
+    });
+}
+
+fn automations_empty(shell: &mut Shell, _: &Env, _: usize) {
+    shell.open_sample_automations();
+    let state = shell.automations_mut();
+    state.entries.clear();
+    state.open = None;
+    state.view = None;
+}
+
+fn editor_on(shell: &mut Shell, slug: &str) {
+    shell.open_sample_automations();
+    let state = shell.automations_mut();
+    state.select(
+        crate::automations::sample::PROJECT,
+        crate::automations::sample::slug(slug),
+    );
+    state.page = crate::automations::Page::Editor;
+}
+
+fn automations_edit(shell: &mut Shell, _: &Env, _: usize) {
+    editor_on(shell, crate::automations::sample::UPDATE);
+    shell.automations_mut().step = Some(2);
+}
+
+fn automations_release(shell: &mut Shell, _: &Env, _: usize) {
+    editor_on(shell, crate::automations::sample::RELEASE);
+}
+
+fn automations_yaml(shell: &mut Shell, env: &Env, at: usize) {
+    automations_edit(shell, env, at);
+    shell.automations_mut().mode = crate::automations::Mode::Yaml;
+}
+
+fn evidence(shell: &mut Shell, _: &Env, _: usize) {
+    shell.open_sample_evidence();
+}
+
+fn kit_sheet(shell: &mut Shell, _: &Env, _: usize) {
+    shell.open_kit_sheet();
+}
+
+fn settings(shell: &mut Shell, env: &Env, index: usize) {
+    shell.set_port(Box::new(super::seed::settings_port(
+        &env.work,
+        env.fake_port(),
+    )));
+    shell.open_settings(Page::ALL[index]);
+}
+
+fn settings_search(shell: &mut Shell, env: &Env, _: usize) {
+    shell.set_port(Box::new(super::seed::settings_port(
+        &env.work,
+        env.fake_port(),
+    )));
+    shell.open_settings_at(Some("engines".to_owned()), Some("model".to_owned()));
+}
+
+fn index_popup(shell: &mut Shell, _: &Env, _: usize) {
+    shell.open_sample_index_popup();
+}
+
+fn toast(shell: &mut Shell, _: &Env, _: usize) {
+    shell.set_toast(crate::shell::Toast {
+        tone: crate::shell::ToastTone::Changed,
+        title: "Mode set to Plan".to_owned(),
+        sub: "Applies to the next message in Blog pagination".to_owned(),
+        undo: Some(crate::shell::ToastUndo {
+            action: "session.mode".to_owned(),
+            input: serde_json::Value::Null,
+        }),
+    });
+}
+
+fn nothing(shell: &mut Shell, _: &Env, _: usize) {
+    agentic(shell);
+    *shell.agent_state_mut() = crate::agent::state::AgentState::default();
+}
+
+fn stress_agent(shell: &mut Shell, _: &Env, _: usize) {
+    agentic(shell);
+    let state = shell.agent_state_mut();
+    if let Some(project) = state.project.as_mut() {
+        project.name = data::LONG_PROJECT.to_owned();
+    }
+    state.branch = Some(data::LONG_BRANCH.to_owned());
+    data::stress_sessions(state);
+    data::stress_transcript(state);
+    shell.agent_state_mut().ui_for(SessionId(1)).draft = data::stress_text();
+}
+
+fn agent_queue(shell: &mut Shell, _: &Env, _: usize) {
+    agentic(shell);
+    data::rich_transcript(shell.agent_state_mut());
+    let ui = shell.agent_state_mut().ui_for(SessionId(1));
+    ui.running_turn = Some(TurnId(9));
+    ui.running_since_ms = Some(forge_core::now_ms().max(0) as u64 - 40_000);
+    for prompt in [
+        "And also update the changelog.",
+        "Then bump the minor version and tag it, but only when the whole suite is green on a clean checkout of the branch.",
+        "Check the README for the old query parameter.",
+        data::NO_SPACES,
+        "Last one: summarise what changed in three lines.\nKeep it plain.",
+    ] {
+        ui.queue.push(
+            QueuedMessage {
+                prompt: prompt.to_owned(),
+                attachments: Vec::new(),
+            },
+            Some(TurnId(9)),
+        );
+    }
+}
+
+fn agent_queue_edit(shell: &mut Shell, env: &Env, index: usize) {
+    agent_queue(shell, env, index);
+    let ui = shell.agent_state_mut().ui_for(SessionId(1));
+    if let Some(message) = ui.queue.messages().first() {
+        ui.queue_edit = Some(crate::agent::state::QueueEdit {
+            index: 0,
+            original: message.prompt.clone(),
+            text: message.prompt.clone(),
+            fresh: false,
+        });
+    }
+}
+
+fn agent_question(shell: &mut Shell, _: &Env, _: usize) {
+    agentic(shell);
+    data::rich_transcript(shell.agent_state_mut());
+    data::question_sample(shell.agent_state_mut());
+}
+
+fn agent_goal(shell: &mut Shell, _: &Env, _: usize) {
+    agentic(shell);
+    data::goal_sample(shell.agent_state_mut(), None);
+}
+
+fn agent_goal_paused(shell: &mut Shell, _: &Env, _: usize) {
+    agentic(shell);
+    data::goal_sample(
+        shell.agent_state_mut(),
+        Some("the engine hit a usage limit"),
+    );
+}
+
+fn close_dialog(shell: &mut Shell, _: &Env, _: usize) {
+    agentic(shell);
+    let file = |project: &str, path: &str| UnsavedFile {
+        project: project.to_owned(),
+        path: path.into(),
+        why: None,
+    };
+    shell.show_sample_close(CloseReport {
+        unsaved: vec![
+            file("acmeweb-v2", "src/lib/posts.ts"),
+            file("acmeweb-v2", data::LONG_PATH),
+            file("acmeweb-v2", "README.md"),
+            file("acmeweb-v2-customer-portal-redesign", "src/main.rs"),
+            file(
+                "acmeweb-v2-customer-portal-redesign",
+                "notes/release-checklist.md",
+            ),
+        ],
+        drafts: Vec::new(),
+        running: vec![
+            RunningWork {
+                project: "acmeweb-v2".to_owned(),
+                running: 2,
+                needs_you: 1,
+            },
+            RunningWork {
+                project: "docs-site".to_owned(),
+                running: 0,
+                needs_you: 3,
+            },
+        ],
+    });
+}
+
+fn discard_dialog(shell: &mut Shell, _: &Env, _: usize) {
+    shell.open_sample_automations();
+    shell.automations_mut().dialog = Some(Dialog::Discard {
+        then: Box::new(Do::SetMode(Mode::Flow)),
+    });
+}
+
+fn project_dots(shell: &mut Shell, _: &Env, _: usize) {
+    agentic(shell);
+    let now = forge_core::now_ms();
+    let names = [
+        "acmeweb-v2",
+        "docs-site",
+        "billing-api",
+        "mobile-app",
+        "scratch",
+    ];
+    let state = shell.agent_state_mut();
+    state.recent_projects = names
+        .iter()
+        .enumerate()
+        .map(|(n, name)| Project {
+            id: ProjectId(n as i64 + 1),
+            root: format!("D:/work/{name}").into(),
+            name: (*name).to_owned(),
+            created_at_ms: 0,
+        })
+        .collect();
+    state.activity.load_seen(None);
+    let row =
+        |project: i64, running: u32, needs_you: u32, end: Option<ActivityEnd>| ProjectActivity {
+            project: ProjectId(project),
+            running,
+            needs_you,
+            last_end_ms: end.map(|_| now + 60_000),
+            last_end: end,
+        };
+    let rows = [
+        row(1, 2, 0, None),
+        row(2, 0, 1, None),
+        row(3, 0, 0, Some(ActivityEnd::Completed)),
+        row(4, 0, 0, Some(ActivityEnd::Failed)),
+    ];
+    let named: Vec<_> = state
+        .recent_projects
+        .iter()
+        .map(|project| (project.id, project.name.clone()))
+        .collect();
+    state.activity.apply_snapshot(&rows, &named);
+}
+
+fn notice_toast(shell: &mut Shell, env: &Env, arg: usize) {
+    project_dots(shell, env, arg);
+    shell.show_sample_notice(&Notice {
+        project: ProjectId(2),
+        name: "docs-site".to_owned(),
+        kind: NoticeKind::NeedsYou,
+    });
+}
+
+fn approvals_pair(shell: &mut Shell, _: &Env, _: usize) {
+    agentic(shell);
+    shell.open_sample_approval_list(vec![crate::sample::sample_long_pair_approval()]);
+}
+
+fn ide_git_open(shell: &mut Shell, _: &Env) {
+    shell
+        .ide_for_test()
+        .open_diff(crate::ide::diff_tab::DiffSource::checkout(
+            "src/lib/posts.ts",
+            true,
+        ));
+}
+
+fn ide_git_graph_open(shell: &mut Shell, env: &Env) {
+    ide_git_open(shell, env);
+    shell.ide_for_test().bottom_tab = crate::ide::bottom::BottomTab::GitGraph;
+}
+
+fn ide_git_head_open(shell: &mut Shell, _: &Env) {
+    use forge_core::hydra::HeadId;
+    use forge_core::ipc_repo::{DiffSide, RepoAt, RepoStatus, StatusEntry, StatusState};
+    let head = HeadId(1);
+    let ide = shell.ide_for_test();
+    let entry = |path: &str, index, worktree| StatusEntry {
+        path: path.to_owned(),
+        index,
+        worktree,
+        orig_path: None,
+    };
+    ide.scm.seed_head_status_for_test(
+        head,
+        RepoStatus {
+            branch: Some("forge/head/1-h1-worker".to_owned()),
+            head: Some("7be2d100000000000000000000000000000000aa".to_owned()),
+            ahead: 0,
+            behind: 0,
+            fetched_ms: None,
+            has_remote: false,
+            entries: vec![
+                entry(
+                    "src/app/blog/page.tsx",
+                    StatusState::Unmodified,
+                    StatusState::Modified,
+                ),
+                entry(
+                    "src/ui/Pager.tsx",
+                    StatusState::Unmodified,
+                    StatusState::Modified,
+                ),
+            ],
+        },
+    );
+    for (path, adds) in [("src/app/blog/page.tsx", 9), ("src/ui/Pager.tsx", 14)] {
+        let diff = crate::ide::scm::sample_diff(path, DiffSide::Unstaged, adds);
+        ide.scm.seed_rows_for_test(RepoAt::Head(head), &diff);
+    }
+    ide.scm.set_scope(crate::ide::scm::ScmScope::Head(head));
+    ide.open_diff(crate::ide::diff_tab::DiffSource::head(
+        head,
+        "src/app/blog/page.tsx",
+        false,
+    ));
+}
+
+fn open_head_page(shell: &mut Shell, _: &Env) {
+    shell.open_sample_head_page();
+    data::head_transcript(shell.agent_state_mut(), SessionId(21));
+}
+
+fn open_sample_browser_step(shell: &mut Shell, _: &Env) {
+    shell.open_sample_browser();
+}
+
+fn open_sample_browser_empty_step(shell: &mut Shell, _: &Env) {
+    shell.open_sample_browser_empty();
+}
+
+fn open_browser_drawers_step(shell: &mut Shell, _: &Env) {
+    shell.set_browser_drawers(true, true);
+}
+
+fn ide_scm_status(shell: &mut Shell, _: &Env, _: usize) {
+    shell.set_layout_mode(LayoutMode::Ide);
+    shell.show_source_control();
+}
+
+const SEE_PACK: &[Step] = &[SETTLE, Step::Click("skills.pack.seo.open"), Step::Frames(6)];
+const SEE_PACK_END: &[Step] = &[
+    SETTLE,
+    Step::Click("skills.pack.seo.open"),
+    Step::Frames(6),
+    Step::Scroll(20_000.0),
+];
+const IMPORT_SKILLS: &[Step] = &[
+    SETTLE,
+    Step::Click("skills.import"),
+    Step::Click("skills.import.path"),
+    Step::Text("D:/Downloads/skills"),
+    Step::Click("skills.import.find"),
+    Step::Frames(6),
+];
+const CLICK_PROJECT: &[Step] = &[Step::Click("title.project"), Step::Frames(12)];
+const CLICK_BRANCH: &[Step] = &[SETTLE, Step::Click("scm.branch.menu"), Step::Frames(12)];
+const CLICK_INDEX: &[Step] = &[Step::Click("index.chip"), Step::Frames(12)];
+const CLICK_MENU: &[Step] = &[Step::Click("composer.menu"), Step::Frames(12)];
+const CLICK_ALLOW: &[Step] = &[SETTLE, Step::Click("composer.allow"), Step::Frames(12)];
+const CLICK_CONTEXT: &[Step] = &[SETTLE, Step::Click("composer.context"), Step::Frames(12)];
+const CLICK_AGENT: &[Step] = &[Step::Click("composer.agent"), Step::Frames(12)];
+const CLICK_PLUS: &[Step] = &[Step::Click("composer.plus"), Step::Frames(12)];
+const CLICK_RIGHT_PANEL: &[Step] = &[Step::Click("title.right_panel"), Step::Frames(16)];
+const PALETTE: &[Step] = &[Step::Key(Key::K, CTRL), Step::Text("sess")];
+const SETTLE: Step = Step::Frames(4);
+const KEYBOARD: &[Step] = &[
+    SETTLE,
+    Step::Key(Key::Tab, Modifiers::NONE),
+    Step::Key(Key::Tab, Modifiers::NONE),
+    Step::Key(Key::Tab, Modifiers::NONE),
+    Step::Key(Key::Tab, Modifiers::NONE),
+    Step::Frames(4),
+];
+macro_rules! state {
+    ($name:literal, $setup:ident, $($step:expr),+) => {
+        scene(
+            concat!("state-", $name),
+            ONE,
+            Themes::Both,
+            $setup,
+            &[SETTLE, $($step,)+ Step::Frames(16)],
+        )
+    };
+}
+
+const FADE: &[Step] = &[Step::Frames(12)];
+const PLANNER_SELECT: &[Step] = &[
+    Step::Frames(30),
+    Step::Click("planner.card:30"),
+    Step::Frames(12),
+];
+const PLANNER_EDIT: &[Step] = &[
+    Step::Frames(30),
+    Step::Click("planner.card:30"),
+    Step::Frames(30),
+    Step::Click("planner.side.brief.edit"),
+    Step::Frames(12),
+];
+const PLANNER_DONE: &[Step] = &[
+    Step::Frames(30),
+    Step::Click("planner.card:50"),
+    Step::Frames(30),
+];
+const FOCUS_FIELD: &[Step] = &[SETTLE, Step::Click("sheet.focus"), Step::Frames(3)];
+const TYPE_AT_END: &[Step] = &[
+    SETTLE,
+    Step::Click("composer.input"),
+    Step::Key(Key::End, CTRL),
+    Step::Text(" end"),
+];
+const TWO: &[Step] = &[SETTLE, Step::Call(open_two)];
+const GIT_DIFF: &[Step] = &[SETTLE, Step::Call(ide_git_open), Step::Frames(3)];
+const GIT_GRAPH: &[Step] = &[SETTLE, Step::Call(ide_git_graph_open), Step::Frames(3)];
+const HEAD_PAGE: &[Step] = &[SETTLE, Step::Call(open_head_page), Step::Frames(6)];
+const HEAD_CHANGES: &[Step] = &[
+    SETTLE,
+    Step::Call(open_head_page),
+    Step::Frames(3),
+    Step::Click("head.tab.diff:1"),
+    Step::Frames(6),
+];
+const HEAD_FILES: &[Step] = &[
+    SETTLE,
+    Step::Call(open_head_page),
+    Step::Frames(3),
+    Step::Click("head.tab.files:1"),
+    Step::Frames(6),
+];
+const HEAD_INFO: &[Step] = &[
+    SETTLE,
+    Step::Call(open_head_page),
+    Step::Frames(3),
+    Step::Click("head.tab.info:1"),
+    Step::Frames(6),
+];
+const TEAM_REPLY: &[Step] = &[
+    SETTLE,
+    Step::Call(open_head_page),
+    Step::Frames(3),
+    Step::Click("team.head.followup:2"),
+    Step::Frames(3),
+    Step::Text("also cover page=0"),
+    Step::Frames(3),
+];
+const GIT_HEAD: &[Step] = &[SETTLE, Step::Call(ide_git_head_open), Step::Frames(3)];
+const BROWSER_TAB: &[Step] = &[
+    SETTLE,
+    Step::Call(open_two),
+    Step::Call(open_sample_browser_step),
+    Step::Frames(3),
+];
+const BROWSER_EMPTY: &[Step] = &[
+    SETTLE,
+    Step::Call(open_two),
+    Step::Call(open_sample_browser_empty_step),
+    Step::Frames(3),
+];
+const BROWSER_DRAWERS: &[Step] = &[
+    SETTLE,
+    Step::Call(open_two),
+    Step::Call(open_sample_browser_step),
+    Step::Call(open_browser_drawers_step),
+    Step::Frames(3),
+];
+const MANY: &[Step] = &[SETTLE, Step::Call(open_many)];
+const STRESS_FILES: &[Step] = &[SETTLE, Step::Call(open_stress)];
+const FIND: &[Step] = &[
+    SETTLE,
+    Step::Call(open_two),
+    Step::Frames(3),
+    Step::Click("editor.text"),
+    Step::Key(Key::F, CTRL),
+    Step::Text("posts"),
+];
+const CONFLICT: &[Step] = &[
+    SETTLE,
+    Step::Call(open_conflict),
+    Step::Frames(3),
+    Step::Click("editor.text"),
+    Step::Text("x"),
+    Step::Frames(3),
+    Step::Call(change_on_disk),
+    Step::Key(Key::S, CTRL),
+];
+
+macro_rules! settings_page {
+    ($name:literal, $index:literal) => {
+        real(arg(scene($name, ONE, Themes::Dark, settings, &[]), $index))
+    };
+}
+
+const GOAL_SIZES: &[Size] = &[(1280, 720), (960, 600)];
+
+pub const SCENES: &[Scene] = &[
+    scene("kit-sheet", ONE, Themes::Both, kit_sheet, FOCUS_FIELD),
+    state!("rest-sheet", kit_sheet, SETTLE),
+    state!("primary-hover", kit_sheet, Step::Hover("sheet.primary")),
+    state!("primary-press", kit_sheet, Step::Press("sheet.primary")),
+    state!("normal-hover", kit_sheet, Step::Hover("sheet.secondary")),
+    state!("normal-press", kit_sheet, Step::Press("sheet.secondary")),
+    state!("quiet-hover", kit_sheet, Step::Hover("sheet.quiet")),
+    state!("quiet-press", kit_sheet, Step::Press("sheet.quiet")),
+    state!("danger-hover", kit_sheet, Step::Hover("sheet.stop_all")),
+    state!("danger-press", kit_sheet, Step::Press("sheet.stop_all")),
+    state!("segment-hover", kit_sheet, Step::Hover("sheet.mode.plan")),
+    state!("segment-press", kit_sheet, Step::Press("sheet.mode.plan")),
+    state!("toggle-hover", kit_sheet, Step::Hover("sheet.switch_off")),
+    state!("toggle-press", kit_sheet, Step::Press("sheet.switch_off")),
+    state!("dropdown-hover", kit_sheet, Step::Hover("sheet.engine")),
+    state!("dropdown-press", kit_sheet, Step::Press("sheet.engine")),
+    state!("field-hover", kit_sheet, Step::Hover("sheet.filter")),
+    state!("field-press", kit_sheet, Step::Press("sheet.filter")),
+    state!("rest-agent", agent, SETTLE),
+    state!("icon-hover", agent, Step::Hover("title.right_panel")),
+    state!("icon-press", agent, Step::Press("title.right_panel")),
+    state!("row-hover", agent, Step::Hover("session.row:2")),
+    state!("row-press", agent, Step::Press("session.row:2")),
+    state!("rest-evidence", evidence, SETTLE),
+    state!("tab-hover", evidence, Step::Hover("evidence.tab.captures")),
+    state!("tab-press", evidence, Step::Press("evidence.tab.captures")),
+    state!(
+        "checkbox-hover",
+        evidence,
+        Step::Hover("evidence.finding.check:3")
+    ),
+    state!(
+        "checkbox-press",
+        evidence,
+        Step::Press("evidence.finding.check:3")
+    ),
+    state!(
+        "rest-menu",
+        automations_release,
+        Step::Click("automations.menu"),
+        Step::Frames(8)
+    ),
+    state!(
+        "menu-hover",
+        automations_release,
+        Step::Click("automations.menu"),
+        Step::Frames(8),
+        Step::Hover("automations.menu.turn_off")
+    ),
+    state!(
+        "menu-press",
+        automations_release,
+        Step::Click("automations.menu"),
+        Step::Frames(8),
+        Step::Press("automations.menu.turn_off")
+    ),
+    real(state!("rest-planner", planner, SETTLE)),
+    real(state!(
+        "card-hover",
+        planner,
+        Step::Hover("planner.card:30")
+    )),
+    real(state!(
+        "card-press",
+        planner,
+        Step::Press("planner.card:30")
+    )),
+    scene("agent", THREE, Themes::Both, agent, &[]),
+    scene(
+        "agent-right-hidden",
+        ONE,
+        Themes::Dark,
+        agent,
+        CLICK_RIGHT_PANEL,
+    ),
+    scene("agent-lead-chat", ONE, Themes::Both, agent_lead_chat, &[]),
+    scene("ide-lead-chat", ONE, Themes::Dark, ide_lead_chat, &[]),
+    scene("ide-usage", ONE, Themes::Dark, ide_usage, &[]),
+    scene("ide-usage-tokens", ONE, Themes::Dark, ide_usage_tokens, &[]),
+    scene("agent-composer", ONE, Themes::Dark, agent_composer, &[]),
+    scene("agent-sessions", ONE, Themes::Dark, agent_sessions, &[]),
+    scene(
+        "agent-composer-cap",
+        ONE,
+        Themes::Dark,
+        composer_cap,
+        TYPE_AT_END,
+    ),
+    scene("agent-heads-diff", ONE, Themes::Dark, agent_heads_diff, &[]),
+    scene("agent-head", ONE, Themes::Both, agent_head, &[]),
+    scene("agent-head-diff", ONE, Themes::Both, agent_head_diff, &[]),
+    scene("ide-team", ONE, Themes::Both, ide_team, TEAM_REPLY),
+    scene("agent-approvals", ONE, Themes::Both, agent_approvals, &[]),
+    scene(
+        "agent-approvals-rule",
+        GOAL_SIZES,
+        Themes::Both,
+        agent_approvals_rule,
+        &[],
+    ),
+    scene(
+        "agent-allow-menu",
+        ONE,
+        Themes::Both,
+        agent_auto,
+        CLICK_ALLOW,
+    ),
+    scene(
+        "agent-context",
+        THREE,
+        Themes::Both,
+        agent_context,
+        CLICK_CONTEXT,
+    ),
+    scene("agent-allow-on", ONE, Themes::Both, agent_allow_all, &[]),
+    scene(
+        "ide-allow-on",
+        ONE,
+        Themes::Dark,
+        ide_allow_all,
+        CLICK_ALLOW,
+    ),
+    scene(
+        "agent-approvals-pair",
+        ONE,
+        Themes::Both,
+        approvals_pair,
+        &[],
+    ),
+    scene("agent-queue", ONE, Themes::Dark, agent_queue, &[]),
+    scene(
+        "agent-queue-edit",
+        GOAL_SIZES,
+        Themes::Dark,
+        agent_queue_edit,
+        &[],
+    ),
+    scene(
+        "agent-question",
+        GOAL_SIZES,
+        Themes::Both,
+        agent_question,
+        &[],
+    ),
+    scene("agent-goal", GOAL_SIZES, Themes::Dark, agent_goal, &[]),
+    scene(
+        "agent-goal-paused",
+        GOAL_SIZES,
+        Themes::Dark,
+        agent_goal_paused,
+        &[],
+    ),
+    scene("close-dialog", ONE, Themes::Dark, close_dialog, FADE),
+    scene("discard-dialog", ONE, Themes::Dark, discard_dialog, FADE),
+    scene(
+        "project-menu-dots",
+        ONE,
+        Themes::Dark,
+        project_dots,
+        CLICK_PROJECT,
+    ),
+    scene("toast-notice", ONE, Themes::Dark, notice_toast, FADE),
+    scene("ide-scm-status", ONE, Themes::Dark, ide_scm_status, &[]),
+    scene("agent-session-menu", ONE, Themes::Dark, agent, CLICK_MENU),
+    scene("agent-engine-menu", ONE, Themes::Dark, agent, CLICK_AGENT),
+    scene("agent-plus-menu", ONE, Themes::Dark, agent, CLICK_PLUS),
+    scene("agent-keyboard-focus", ONE, Themes::Both, agent, KEYBOARD),
+    real(scene("ide", THREE, Themes::Both, ide, TWO)),
+    real(scene(
+        "ide-panel-hidden",
+        THREE,
+        Themes::Both,
+        ide_panel_hidden,
+        TWO,
+    )),
+    real(scene(
+        "ide-sessions",
+        THREE,
+        Themes::Both,
+        ide_sessions,
+        TWO,
+    )),
+    real(scene("ide-tabs", ONE, Themes::Dark, ide, MANY)),
+    real(scene("ide-find", ONE, Themes::Dark, ide, FIND)),
+    real(scene("ide-conflict", ONE, Themes::Dark, ide, CONFLICT)),
+    scene("ide-scm", ONE, Themes::Both, ide_scm_status, &[]),
+    scene("ide-git", ONE, Themes::Dark, ide_scm_status, GIT_DIFF),
+    scene(
+        "ide-git-graph",
+        ONE,
+        Themes::Dark,
+        ide_scm_status,
+        GIT_GRAPH,
+    ),
+    scene("ide-git-head", ONE, Themes::Dark, ide_scm_status, GIT_HEAD),
+    scene("ide-head-page", THREE, Themes::Both, ide, HEAD_PAGE),
+    scene("ide-head-changes", THREE, Themes::Both, ide, HEAD_CHANGES),
+    scene("ide-head-files", ONE, Themes::Both, ide, HEAD_FILES),
+    scene("ide-head-info", ONE, Themes::Both, ide, HEAD_INFO),
+    scene("ide-browser-tab", THREE, Themes::Both, ide, BROWSER_TAB),
+    scene(
+        "ide-browser-drawers",
+        ONE,
+        Themes::Dark,
+        ide,
+        BROWSER_DRAWERS,
+    ),
+    scene("ide-browser-empty", ONE, Themes::Dark, ide, BROWSER_EMPTY),
+    scene("browser", THREE, Themes::Both, browser, &[]),
+    scene("browser-empty", ONE, Themes::Dark, browser_empty, &[]),
+    scene("artifacts", ONE, Themes::Both, artifacts, &[]),
+    real(scene("planner", THREE, Themes::Both, planner, &[])),
+    real(scene(
+        "planner-selected",
+        THREE,
+        Themes::Both,
+        planner,
+        PLANNER_SELECT,
+    )),
+    real(scene(
+        "planner-brief-edit",
+        THREE,
+        Themes::Both,
+        planner,
+        PLANNER_EDIT,
+    )),
+    real(scene(
+        "planner-done",
+        THREE,
+        Themes::Both,
+        planner_done,
+        PLANNER_DONE,
+    )),
+    scene("seo", THREE, Themes::Both, seo, &[]),
+    scene("seo-deep", DEEP_SIZES, Themes::Both, seo_deep, &[]),
+    arg(scene("seo-deep-empty", ONE, Themes::Both, seo_deep, &[]), 1),
+    arg(
+        scene("seo-deep-running", ONE, Themes::Both, seo_deep, &[]),
+        2,
+    ),
+    arg(
+        scene("seo-deep-compare", ONE, Themes::Both, seo_deep, &[]),
+        3,
+    ),
+    scene("automations", THREE, Themes::Both, automations, &[]),
+    scene(
+        "automations-empty",
+        THREE,
+        Themes::Dark,
+        automations_empty,
+        &[],
+    ),
+    scene(
+        "automations-edit",
+        THREE,
+        Themes::Both,
+        automations_edit,
+        &[],
+    ),
+    scene(
+        "automations-yaml",
+        THREE,
+        Themes::Dark,
+        automations_yaml,
+        &[],
+    ),
+    scene("evidence", THREE, Themes::Both, evidence, &[]),
+    settings_page!("settings-general", 0),
+    settings_page!("settings-appearance", 1),
+    real(arg(
+        scene("settings-engines", ONE, Themes::Both, settings, &[]),
+        2,
+    )),
+    real(scene(
+        "settings-search",
+        ONE,
+        Themes::Both,
+        settings_search,
+        &[],
+    )),
+    settings_page!("settings-pairs", 3),
+    settings_page!("settings-agents", 4),
+    real(arg(
+        scene("settings-skills", GOAL_SIZES, Themes::Both, settings, &[]),
+        5,
+    )),
+    real(arg(
+        scene(
+            "settings-skills-pack",
+            GOAL_SIZES,
+            Themes::Both,
+            settings,
+            SEE_PACK,
+        ),
+        5,
+    )),
+    real(arg(
+        scene(
+            "settings-skills-pack-end",
+            GOAL_SIZES,
+            Themes::Both,
+            settings,
+            SEE_PACK_END,
+        ),
+        5,
+    )),
+    real(arg(
+        scene(
+            "settings-skills-import",
+            GOAL_SIZES,
+            Themes::Both,
+            settings,
+            IMPORT_SKILLS,
+        ),
+        5,
+    )),
+    settings_page!("settings-mcp", 6),
+    real(arg(
+        scene(
+            "settings-mcp-wide",
+            &[(1920, 1080)],
+            Themes::Dark,
+            settings,
+            &[],
+        ),
+        6,
+    )),
+    settings_page!("settings-plugins", 7),
+    settings_page!("settings-permissions", 8),
+    settings_page!("settings-code-index", 9),
+    settings_page!("settings-agent-tools", 10),
+    settings_page!("settings-vault", 11),
+    settings_page!("settings-plan-usage", 12),
+    settings_page!("settings-install-map", 13),
+    settings_page!("settings-automations", 14),
+    settings_page!("settings-remote", 15),
+    settings_page!("settings-updates", 16),
+    real(scene("palette", ONE, Themes::Dark, ide, PALETTE)),
+    scene("project-menu", ONE, Themes::Dark, agent, CLICK_PROJECT),
+    scene(
+        "branch-menu",
+        ONE,
+        Themes::Dark,
+        ide_scm_status,
+        CLICK_BRANCH,
+    ),
+    scene("index-chip", ONE, Themes::Dark, agent, CLICK_INDEX),
+    scene("index-popup", ONE, Themes::Dark, index_popup, &[]),
+    scene("toast", ONE, Themes::Dark, toast, &[]),
+    scene("stress-agent", THREE, Themes::Dark, stress_agent, &[]),
+    real(scene(
+        "stress-ide",
+        ONE,
+        Themes::Dark,
+        ide_stress,
+        STRESS_FILES,
+    )),
+    arg(
+        real(scene("stress-planner", ONE, Themes::Dark, planner, &[])),
+        1,
+    ),
+    scene("empty", ONE, Themes::Dark, nothing, &[]),
+];

@@ -1,0 +1,37 @@
+Forge
+Copyright (c) 2026 nedieanu-alex
+
+Forge includes the third-party work below. Each part keeps its own licence.
+The Rust crates named in Cargo.lock are fetched from crates.io when you build
+and keep their own licences too.
+
+PATCHED CRATES (vendor/)
+  egui-wgpu 0.38.0  Copyright the egui authors. MIT OR Apache-2.0.
+      Changed for Forge: sub-pixel text blending, and a graphics setup that
+      another thread can prepare before the window opens.
+  epaint 0.38.0     Copyright the egui authors. MIT OR Apache-2.0.
+      Changed for Forge: glyphs with one coverage per colour channel, and
+      small text snapped to whole pixels.
+  wgpu-hal 30.0.2   Copyright the gfx-rs developers. MIT OR Apache-2.0.
+      Changed for Forge: the order in which DirectX 12 adapters are tried.
+  The licence texts are next to each crate.
+
+SKILL PACKS (crates/forge-packs/packs/), shortened and adapted for Forge
+  engineering  adapted from pstack by Lauren Tan. MIT.
+               https://github.com/cursor/plugins/tree/main/pstack
+  blog, ads    adapted from claude-blog and claude-ads by AgriciDaniel. MIT.
+               https://github.com/AgriciDaniel
+  seo          adapted from claude-seo by agricidaniel and contributors. MIT.
+               Credits in crates/forge-packs/packs/seo/NOTICE
+  The licence text is inside each pack.
+
+FONTS (crates/forge-ui/assets/fonts/), SIL Open Font License 1.1
+  Geist and Geist Mono (Vercel), Inter (Rasmus Andersson), JetBrains Mono
+  (JetBrains). The licence texts are next to the fonts.
+
+AGENT LIST (crates/forge-engines/data/acp-registry.json)
+  A copy of the public Agent Client Protocol registry,
+  https://agentclientprotocol.com
+
+WINDOWS BUILDS link the Microsoft Edge WebView2 loader, Copyright Microsoft
+Corporation, under https://aka.ms/webview2/license

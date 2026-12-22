@@ -1,0 +1,10 @@
+# Built-in noise for the C: / home watch: entries the OS or GPU drivers touch that Forge cannot move.
+# TAB-separated: pattern<TAB>reason<TAB>owner[<TAB>mode]
+#   pattern  glob on the full path; * and ? match any characters; %VAR% is an environment variable;
+#            ~/ patterns apply on macOS only. Case-insensitive, \ and / are the same.
+#   mode     all (default) | changed-only (explains Modified only) | present-only (explains nothing)
+%LocalAppData%\D3DSCache*	GPU shader cache written by the DirectX driver	gpu-driver
+%LocalAppData%\NVIDIA*	NVIDIA driver caches (DXCache, GLCache)	gpu-driver
+%UserProfile%\NTUSER.DAT*	Windows per-user registry hive and its transaction logs	windows
+%UserProfile%\ntuser.*	Windows per-user registry hive settings	windows
+%LocalAppData%\IconCache.db	Windows shell icon cache	windows

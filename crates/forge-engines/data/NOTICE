@@ -1,0 +1,6 @@
+acp-registry.json is an unmodified copy of the Agent Client Protocol agent registry,
+version 1.0.0, fetched on 2026-12-04 from
+https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json
+It is published by the Agent Client Protocol project (https://agentclientprotocol.com)
+under that project's terms. Each agent entry names its own licence in its "license" field;
+Forge does not redistribute any agent, only this list.

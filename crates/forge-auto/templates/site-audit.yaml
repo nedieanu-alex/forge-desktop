@@ -1,0 +1,35 @@
+name: Site audit and fixes
+triggers:
+  - schedule: {at: "08:00", days: [mon]}
+touches:
+  sites: ["{site}"]
+steps:
+  - id: audit
+    name: Audit the site
+    what: Keeps the totals in the log for the next steps.
+    seo: {site: "{site}", max_errors: 1000000}
+    timeout: 1h
+  - id: approve
+    name: Ask me
+    gate: The audit finished. Approve to let an agent fix what it found, on a new branch.
+  - id: start
+    name: Start a fix branch
+    what: Needs everything committed, this automation too
+    git: {branch: {name: forge/site-fixes, from: "{branch}"}}
+  - id: fix
+    name: Fix what the audit found
+    agent: |
+      Fix the problems the last audit of this site found. Use Forge's SEO tools to read them.
+      Commit the fixes on the current branch. Do not push, merge or switch branches.
+    mode: build
+    timeout: 1h
+  - id: back
+    name: Go back to where you were
+    what: Only when nothing is left uncommitted
+    git: {back: true}
+rollback:
+  after: fix
+  steps:
+    - id: restore
+      name: Go back after a failure
+      git: {back: true}

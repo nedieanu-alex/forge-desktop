@@ -1,0 +1,45 @@
+[package]
+name = "forge-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+forge-auto.workspace = true
+forge-core.workspace = true
+forge-packs.workspace = true
+forge-paths.workspace = true
+forge-term.workspace = true
+image.workspace = true
+serde.workspace = true
+egui.workspace = true
+epaint.workspace = true
+egui_extras.workspace = true
+serde_json.workspace = true
+qrcode.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+pulldown-cmark = "=0.13.6"
+ignore = "=0.4.35"
+ropey = "=1.6.1"
+similar = "=2.7.0"
+regex = "=1.13.2"
+unicode-segmentation = "=1.13.3"
+tree-sitter.workspace = true
+tree-sitter-highlight.workspace = true
+tree-sitter-rust.workspace = true
+tree-sitter-javascript.workspace = true
+tree-sitter-typescript.workspace = true
+tree-sitter-json.workspace = true
+tree-sitter-python.workspace = true
+tree-sitter-bash.workspace = true
+tree-sitter-html.workspace = true
+tree-sitter-css.workspace = true
+
+[target."cfg(windows)".dependencies]
+winapi-util = "=0.1.11"

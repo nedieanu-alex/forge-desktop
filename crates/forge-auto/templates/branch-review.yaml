@@ -1,0 +1,11 @@
+name: Branch review
+triggers:
+  - git: {branch: "{branch}"}
+steps:
+  - id: review
+    name: Review the newest changes
+    agent: |
+      Review the newest commits on {branch} for bugs, security problems and missing tests.
+      Report the most severe first, with the file and line. Change nothing.
+    mode: plan
+    timeout: 30m

@@ -1,0 +1,36 @@
+name: Nightly package update
+triggers:
+  - schedule: {at: "02:00"}
+steps:
+  - id: start
+    name: Start an update branch
+    what: Needs everything committed, this automation too
+    git: {branch: {name: forge/package-update, from: "{branch}"}}
+  - id: update
+    name: Update the packages
+    agent: |
+      Update this project's packages to their newest compatible versions.
+      Commit the change on the current branch. Do not push, merge or switch branches.
+    mode: build
+    timeout: 1h
+  - id: tests
+    name: Run the tests
+    shell: "{test}"
+    timeout: 30m
+  - id: back
+    name: Go back to where you were
+    what: Only when nothing is left uncommitted
+    git: {back: true}
+  - id: approve
+    name: Ask me
+    gate: The tests passed on forge/package-update. Approve to merge it into {branch}.
+  - id: merge
+    name: Merge the update
+    what: On this computer. Nothing is pushed.
+    git: {merge: {from: forge/package-update, into: "{branch}"}}
+rollback:
+  after: update
+  steps:
+    - id: restore
+      name: Go back after a failure
+      git: {back: true}

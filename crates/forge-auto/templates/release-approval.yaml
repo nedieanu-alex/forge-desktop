@@ -1,0 +1,28 @@
+name: Release with approval
+triggers:
+  - manual
+inputs:
+  version: {required: true}
+steps:
+  - id: tests
+    name: Run the checks
+    shell: "{test}"
+    timeout: 30m
+  - id: notes
+    name: Write the release notes
+    agent: |
+      Write release notes for version {{ inputs.version }} from the commits on {from} that are not on {branch}.
+      Change nothing.
+    mode: plan
+  - id: approve
+    name: Ask me
+    gate: Read the release notes, then approve release v{{ inputs.version }}.
+  - id: merge
+    name: Merge the release
+    git: {merge: {from: "{from}", into: "{branch}"}}
+  - id: tag
+    name: Tag the release
+    git: {tag: "v{{ inputs.version }}"}
+  - id: publish
+    name: Publish
+    git: {push: {remote: origin, refs: ["{branch}", "v{{ inputs.version }}"]}}

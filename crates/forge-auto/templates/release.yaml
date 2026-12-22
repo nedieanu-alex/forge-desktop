@@ -1,0 +1,49 @@
+name: Release to production
+triggers:
+  - manual
+inputs:
+  version: {required: true}
+touches:
+  sites: [1]
+  servers:
+    production: {ssh: deploy@example.com, url: https://example.com}
+steps:
+  - id: tests
+    name: Run the tests
+    shell: cargo test
+    timeout: 30m
+  - id: review
+    name: AI review
+    agent: |
+      Review the release diff for bugs, security problems and missing tests.
+      Report the most severe first, with file:line.
+      End with one line: VERDICT: pass, or VERDICT: fail <reason> when a high-severity finding remains.
+    mode: plan
+  - id: approve
+    name: Approve
+    gate: You read the review and approve release v{{ inputs.version }}
+  - id: merge
+    name: Merge to main
+    git: {merge: {from: dev, into: main}}
+  - id: tag
+    name: Tag the release
+    git: {tag: "v{{ inputs.version }}"}
+  - id: push
+    name: Push
+    git: {push: {remote: origin, refs: [main, "v{{ inputs.version }}"]}}
+  - id: deploy
+    name: Deploy
+    deploy: {ssh: {server: production, command: "./deploy.sh v{{ inputs.version }}"}}
+    health: {server: production, path: /health, status: 200, timeout: 60s}
+  - id: smoke
+    name: Smoke test
+    browser: {server: production, pages: [/, /blog], contains: {/: Welcome, /blog: Blog}, console_errors: 0}
+  - id: seo
+    name: SEO audit
+    seo: {site: 1, max_errors: 0}
+rollback:
+  after: deploy
+  steps:
+    - id: undo
+      name: Roll back
+      deploy: {ssh: {server: production, command: ./rollback.sh}}

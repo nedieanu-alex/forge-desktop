@@ -1,0 +1,25 @@
+[package]
+name = "forge-auto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+
+
+[dependencies]
+forge-core.workspace = true
+forge-paths.workspace = true
+yaml_serde.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+time = { workspace = true, features = ["local-offset"] }
+tokio.workspace = true
+thiserror.workspace = true
+futures-util.workspace = true
+

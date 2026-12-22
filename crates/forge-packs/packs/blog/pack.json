@@ -1,0 +1,11 @@
+{
+  "id": "blog",
+  "label": "Blog",
+  "description": "Outlines, drafts, fact checks and a house voice.",
+  "source": "claude-blog",
+  "url": "https://github.com/AgriciDaniel/claude-blog",
+  "licence": "MIT",
+  "version": "2.4.1",
+  "note": "Text by AgriciDaniel from claude-blog, shortened and adapted for Forge.",
+  "icon": "pencil"
+}

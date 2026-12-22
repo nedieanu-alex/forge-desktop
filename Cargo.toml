@@ -1,0 +1,109 @@
+[workspace]
+members = ["crates/*"]
+exclude = ["vendor"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+license-file = "LICENSE"
+publish = false
+
+[workspace.dependencies]
+eframe = { version = "=0.38.0", default-features = false, features = ["wgpu", "accesskit", "clipboard"] }
+egui = "=0.38.0"
+epaint = { version = "=0.38.0", default-features = false, features = ["color_fonts"] }
+egui_extras = { version = "=0.38.0", default-features = false, features = ["svg"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "ansi"] }
+tracing-appender = "0.2.5"
+time = "0.3.44"
+clap = { version = "4.6.10", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
+thiserror = "2.0.21"
+anyhow = "1"
+
+tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "net", "io-util", "io-std", "sync", "macros", "time"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+getrandom = "0.4.3"
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_Pipes","Win32_Storage_FileSystem", "Win32_System_Console","Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Com", "Win32_System_Registry"] }
+rfd = { version = "0.18.0", default-features = false }
+wry = { version = "=0.58.2", default-features = false }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "stream"] }
+futures-util = "0.3.34"
+base64 = "0.22.1"
+url = "=2.5.9"
+portable-pty = "=0.9.0"
+alacritty_terminal = "=0.26.0"
+toml = "1"
+semver = "1.0.28"
+ring = "0.17.14"
+sha2 = "0.11.3"
+yaml_serde = "0.10.7"
+hyper = { version = "1.13.0", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["tokio", "server", "http1", "service"] }
+http-body-util = "0.1"
+rustls = { version = "0.23.47", default-features = false, features = ["std", "aws-lc-rs", "tls12"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws-lc-rs", "tls12"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
+if-addrs = "0.16.0"
+qrcode = { version = "0.15.0", default-features = false }
+subtle = "2.6.1"
+zeroize = "=1.9.2"
+tree-sitter = "=0.27.2"
+tree-sitter-highlight = "=0.27.2"
+tree-sitter-rust = "=0.24.2"
+tree-sitter-javascript = "=0.25.0"
+tree-sitter-typescript = "=0.23.2"
+tree-sitter-json = "=0.24.8"
+tree-sitter-python = "=0.25.0"
+tree-sitter-bash = "=0.25.1"
+tree-sitter-html = "=0.23.2"
+tree-sitter-css = "=0.25.0"
+
+forge-core = { path = "crates/forge-core" }
+forge-mcp = { path = "crates/forge-mcp" }
+forge-store = { path = "crates/forge-store" }
+forge-daemon = { path = "crates/forge-daemon" }
+forge-paths = { path = "crates/forge-paths" }
+forge-ui = { path = "crates/forge-ui" }
+forge-term = { path = "crates/forge-term" }
+forge-themes = { path = "crates/forge-themes" }
+forge-plugin-api = { path = "crates/forge-plugin-api" }
+forge-plugins = { path = "crates/forge-plugins" }
+forge-canvas = { path = "crates/forge-canvas" }
+forge-evidence = { path = "crates/forge-evidence" }
+forge-seo = { path = "crates/forge-seo" }
+forge-auto = { path = "crates/forge-auto" }
+forge-remote = { path = "crates/forge-remote" }
+forge-index3d = { path = "crates/forge-index3d" }
+forge-packs = { path = "crates/forge-packs" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 1
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[patch.crates-io]
+epaint = { path = "vendor/epaint" }
+egui-wgpu = { path = "vendor/egui-wgpu" }
+wgpu-hal = { path = "vendor/wgpu-hal" }

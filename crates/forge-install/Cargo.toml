@@ -1,0 +1,20 @@
+[package]
+name = "forge-install"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+forge-paths.workspace = true
+tokio.workspace = true
+thiserror.workspace = true
+reqwest.workspace = true
+futures-util.workspace = true
+flate2 = "=1.1.11"
+ring = "=0.17.14"
+

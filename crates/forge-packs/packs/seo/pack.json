@@ -1,0 +1,11 @@
+{
+  "id": "seo",
+  "label": "SEO",
+  "description": "Full audits, content briefs, schema, AI search.",
+  "source": "claude-seo",
+  "url": "https://github.com/AgriciDaniel/claude-seo",
+  "licence": "MIT",
+  "version": "2.7.1",
+  "note": "Text by agricidaniel from claude-seo, shortened and adapted for Forge.",
+  "icon": "search"
+}

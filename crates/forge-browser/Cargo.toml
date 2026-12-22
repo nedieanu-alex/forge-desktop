@@ -1,0 +1,24 @@
+[package]
+name = "forge-browser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+forge-core.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+tokio-stream = { version = "=0.1.17", default-features = false, features = ["sync"] }
+tokio-tungstenite = "=0.30.0"
+

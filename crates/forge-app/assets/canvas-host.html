@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Forge canvas</title>
+<style>
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font: var(--t-small) system-ui, sans-serif; user-select: none; }
+#world { position: absolute; inset: 0; overflow: hidden; background-image: radial-gradient(var(--border) 1px, transparent 1px); background-size: var(--s22) var(--s22); }
+#stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; display: flex; gap: 56px; align-items: flex-start; }
+.board { position: relative; }
+.head { transform: scale(var(--grow, 1)); transform-origin: 0 100%; display: flex; align-items: center; gap: var(--s8); margin-bottom: var(--s8); color: var(--text-muted); white-space: nowrap; font-size: var(--t-small); }
+.presence { padding: 1px 7px; border-radius: var(--r6); background: var(--live-bg); color: var(--live-text); font-size: var(--t-meta); font-weight: 600; }
+.frame { position: relative; border-radius: var(--r6); overflow: hidden; background: #fff; box-shadow: 0 10px 40px var(--shadow); }
+.frame iframe { display: block; border: 0; background: transparent; }
+.board.conflict .frame { outline: 2px solid var(--accent); }
+.board.agent .frame { outline: 1px solid var(--accent); }
+.tag { position: absolute; padding: 2px 7px; border-radius: var(--r6); background: var(--accent); color: var(--accent-text); font-size: var(--t-meta); font-weight: 600; pointer-events: none; white-space: nowrap; }
+.pin { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; background: var(--accent); color: var(--accent-text); font-size: var(--t-meta); font-weight: 600; display: flex; align-items: center; justify-content: center; cursor: pointer; pointer-events: auto; transform: scale(var(--grow, 1)); }
+.empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: #57534e; font-size: calc(13px * var(--grow, 1)); text-align: center; }
+.note { position: absolute; z-index: 2; width: 264px; display: flex; flex-direction: column; gap: var(--s8); padding: var(--s12); border: 1px solid var(--border-strong); border-radius: var(--r12); background: var(--surface); box-shadow: 0 10px 40px var(--shadow); }
+.note textarea { resize: none; padding: var(--s8); border: 1px solid var(--border-strong); border-radius: var(--r8); outline: none; background: var(--bg); color: var(--text); font: var(--t-small)/1.4 system-ui, sans-serif; }
+.note textarea:focus { border-color: var(--focus); }
+.note textarea::placeholder { color: var(--text-muted); }
+.note button { align-self: flex-end; padding: 5px 12px; border: 1px solid var(--border-strong); border-radius: var(--r8); background: transparent; color: var(--text); font: 600 var(--t-small) system-ui, sans-serif; cursor: pointer; }
+.note button:hover, .note button:focus-visible { background: var(--selected); }
+.note .said { display: flex; flex-direction: column; gap: var(--s4); padding-bottom: var(--s8); border-bottom: 1px solid var(--border); }
+.note p { margin: 0; user-select: text; overflow-wrap: anywhere; }
+.note .who { color: var(--text-muted); font-size: var(--t-meta); }
+#hint { position: absolute; left: 50%; bottom: 84px; transform: translateX(-50%); padding: 6px 12px; border: 1px solid var(--border-strong); border-radius: var(--r8); background: var(--surface); color: var(--text); opacity: 0; transition: opacity .15s; pointer-events: none; }
+#hint.on { opacity: 1; }
+.shield { position: absolute; inset: 0; display: none; cursor: grab; }
+body.pan .shield, body.dragging .shield { display: block; }
+body.dragging, body.dragging .shield { cursor: grabbing; }
+#tools { position: absolute; left: 50%; bottom: var(--s22); transform: translateX(-50%); display: flex; gap: var(--s4); padding: 6px; border: 1px solid var(--border-strong); border-radius: var(--r12); background: var(--surface); }
+#tools button { width: var(--tool); height: var(--tool); border: 0; border-radius: var(--r8); background: transparent; color: var(--text); font: 600 var(--t-small) system-ui, sans-serif; cursor: pointer; }
+#tools button.on { background: var(--selected); color: var(--accent); }
+#tools button:disabled { color: var(--text-muted); cursor: default; opacity: .5; }
+#zoombar { position: absolute; right: 18px; bottom: 22px; display: flex; align-items: center; gap: var(--s8); color: var(--text-muted); font-family: ui-monospace, monospace; font-size: var(--t-meta); }
+#zoombar button { padding: 2px 8px; border: 1px solid var(--border-strong); border-radius: var(--r6); background: var(--surface); color: var(--text-muted); font: var(--t-meta) ui-monospace, monospace; cursor: pointer; }
+#zoombar button:hover { color: var(--text); }
+#zoom { min-width: 36px; text-align: right; }
+#exit { display: none; position: absolute; right: var(--s12); top: var(--s12); padding: 4px 10px; border: 1px solid var(--border-strong); border-radius: var(--r6); background: var(--surface); color: var(--text); cursor: pointer; font: var(--t-small) system-ui, sans-serif; }
+body.play #exit { display: block; }
+body.play #tools, body.play .head, body.play #zoombar, body.play .empty { display: none; }
+body.play #world { background-image: none; }
+</style>
+</head>
+<body>
+<div id="world"><div id="stage"></div></div>
+<div id="tools">
+<button data-tool="v" class="on" title="Select (V)">V</button>
+<button data-tool="f" disabled title="Frame: later">F</button>
+<button data-tool="r" disabled title="Rectangle: later">R</button>
+<button data-tool="t" title="Text (T)">T</button>
+<button data-tool="c" title="Comment (C)">C</button>
+<button data-tool="h" title="Hand (H)">H</button>
+</div>
+<div id="hint" role="status"></div>
+<div id="zoombar"><button id="fit" title="Fit all (Ctrl+0)">Fit</button><button id="actual" title="100% (Ctrl+1)">100%</button><span id="zoom">100%</span></div>
+<button id="exit">Exit play</button>
+<script src="/canvas-view-math.js"></script>
+<script src="/canvas-host.js"></script>
+</body>
+</html>

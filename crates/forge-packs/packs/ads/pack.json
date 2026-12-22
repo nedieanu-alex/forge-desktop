@@ -1,0 +1,11 @@
+{
+  "id": "ads",
+  "label": "Ads",
+  "description": "Audit accounts, write ads, plan budgets.",
+  "source": "claude-ads",
+  "url": "https://github.com/AgriciDaniel/claude-ads",
+  "licence": "MIT",
+  "version": "3.0.0",
+  "note": "Text by AgriciDaniel from claude-ads, shortened and adapted for Forge.",
+  "icon": "megaphone"
+}

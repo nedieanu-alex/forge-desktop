@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0B0B0C">
+<title>Forge</title>
+<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/app.css">
+<script src="/assets/app.js" defer></script>
+</head>
+<body>
+<noscript><p class="notice">The Forge phone page needs JavaScript.</p></noscript>
+
+<section id="loading" class="screen center"><img class="logo big" src="/assets/icon.svg" alt="Forge"><p class="muted">Connecting to your computer…</p></section>
+
+<section id="pair" class="screen center" hidden>
+<img class="logo big" src="/assets/icon.svg" alt="Forge">
+<h1 class="title">Pair this phone with Forge?</h1>
+<p class="muted">Only confirm if you just scanned this code on your own computer. This phone will be able to watch and steer your agents until you revoke it.</p>
+<label class="field"><span class="muted">Name for this phone</span><input id="pair-name" type="text" maxlength="40" autocomplete="off" spellcheck="false"></label>
+<p id="pair-error" class="error" role="alert" hidden></p>
+<button id="pair-confirm" class="btn pri" type="button">Confirm</button>
+</section>
+
+<section id="gone" class="screen center" hidden>
+<img class="logo big" src="/assets/icon.svg" alt="Forge">
+<h1 id="gone-title" class="title">This phone is not paired</h1>
+<p id="gone-body" class="muted"></p>
+<button id="gone-retry" class="btn" type="button">Try again</button>
+</section>
+
+<div id="app" class="app" hidden>
+<header class="top">
+<img class="logo" src="/assets/icon.svg" alt="Forge">
+<div class="grow"><div class="name">Forge</div><div id="sub" class="muted small">This computer</div></div>
+<span id="dot" class="dot" role="img" aria-label="Offline"></span>
+<button id="forget" class="btn" type="button">Forget this phone</button>
+</header>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<main id="main" class="main"></main>
+
+<form id="composer" class="composer" autocomplete="off">
+<label for="send" class="sr">Send a follow-up</label>
+<input id="send" type="text" enterkeyhint="send" autocomplete="off" placeholder="Message a session…" disabled>
+<button id="send-go" class="send" type="submit" aria-label="Send" disabled>↑</button>
+</form>
+
+<nav id="nav" class="nav" aria-label="Remote sections">
+<button type="button" data-tab="sessions" class="on">Sessions</button>
+<button type="button" data-tab="planner">Planner</button>
+<button type="button" data-tab="new">New task</button>
+<button type="button" data-tab="seo">SEO</button>
+</nav>
+</div>
+</body>
+</html>

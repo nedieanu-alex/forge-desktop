@@ -1,0 +1,22 @@
+[package]
+name = "forge-plugins"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+forge-plugin-api.workspace = true
+forge-core.workspace = true
+forge-paths.workspace = true
+forge-store.workspace = true
+ring.workspace = true
+semver.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
