@@ -20,7 +20,7 @@ use serde_json::Value;
 
 use crate::hub::blocking;
 use crate::server::Shared;
-use crate::zed_store::{Download, NotConnected, StoreError, ZedStore};
+use crate::theme_list::{AuthorPages, Download, SourceError, ThemeSource};
 
 const MAX_THEME_FILES: usize = 200;
 const MAX_FOLDER_FILES: usize = 50;
@@ -32,11 +32,11 @@ const MAX_SVG_BYTES: u64 = 512 * 1024;
 const MAX_DOWNLOAD_BYTES: usize = 10 * 1024 * 1024;
 const C_DRIVE_CAP: u64 = 50 * 1024 * 1024;
 const SEARCH_WAIT: Duration = Duration::from_secs(15);
-const INSTALL_WAIT: Duration = Duration::from_secs(45);
+const INSTALL_WAIT: Duration = Duration::from_secs(25);
 const SET_MANIFEST: &str = "icon-theme.json";
 const ORIGIN_KEY: &str = "forge_origin";
 const THEME_FILE: &str = "the theme file";
-const STORE_NAME: &str = "the theme store";
+const STORE_NAME: &str = "the theme list";
 
 pub(crate) trait Volume: Send + Sync {
     fn kept_free(&self, path: &Path) -> bool;
@@ -72,14 +72,14 @@ impl Volume for SystemVolume {
 
 #[derive(Clone)]
 struct Env {
-    store: Arc<dyn ZedStore>,
+    store: Arc<dyn ThemeSource>,
     volume: Arc<dyn Volume>,
 }
 
 impl Env {
     fn production() -> Self {
         Env {
-            store: Arc::new(NotConnected),
+            store: Arc::new(AuthorPages),
             volume: Arc::new(SystemVolume),
         }
     }
@@ -154,6 +154,15 @@ pub(crate) async fn handle(
         return Ok(Reply::Themes {
             reply: ThemeReply::Refused(CallRefusal::PeopleOnly {
                 why: "a workflow step or a phone never imports or removes themes; the user does it in Settings › Appearance".to_owned(),
+            }),
+        });
+    }
+    if matches!(call, ThemeCall::Install { .. }) && crate::surface_wire::agent_needs_approval(actor)
+    {
+        return Ok(Reply::Themes {
+            reply: ThemeReply::Refused(CallRefusal::PeopleOnly {
+                why: "an agent installs a theme only after the user allows it on an approval card"
+                    .to_owned(),
             }),
         });
     }
@@ -279,7 +288,7 @@ fn local(
             Ok(ThemeReply::Removed { kind, name })
         }
         ThemeCall::Search { .. } | ThemeCall::Install { .. } => {
-            Err(failed("the call", "it needs the theme store"))
+            Err(failed("the call", "it needs the theme list"))
         }
     }
 }
@@ -885,7 +894,7 @@ async fn search(env: &Env, query: String) -> Result<ThemeReply, CallRefusal> {
     Ok(ThemeReply::Found(rows))
 }
 
-fn store_failure(err: StoreError) -> CallRefusal {
+fn store_failure(err: SourceError) -> CallRefusal {
     failed(STORE_NAME, err)
 }
 
@@ -899,7 +908,7 @@ async fn install(
     let download = match asked {
         Ok(Ok(download)) => download,
         Ok(Err(err)) => return Err(store_failure(err)),
-        Err(_) => return Err(failed(STORE_NAME, "no answer in 45 s")),
+        Err(_) => return Err(failed(STORE_NAME, "no answer in 25 s")),
     };
     if download.bytes() > MAX_DOWNLOAD_BYTES {
         return Err(CallRefusal::TooLarge {
@@ -909,9 +918,11 @@ async fn install(
     }
     let volume = Arc::clone(&env.volume);
     let names = off_thread(move || match (kind, download) {
-        (ThemeKind::Theme, Download::Theme(bytes)) => {
-            store_family(&layout, volume.as_ref(), &bytes, &Origin::Store)
-        }
+        (ThemeKind::Theme, Download::Themes(files)) => collect_names(
+            files
+                .iter()
+                .map(|bytes| store_family(&layout, volume.as_ref(), bytes, &Origin::Store)),
+        ),
         (ThemeKind::Icons, Download::Icons { manifest, files }) => {
             let theme = parse_icon_theme(&manifest).map_err(theme_error)?;
             let files = files.into_iter().collect();
@@ -925,7 +936,7 @@ async fn install(
             )
             .map(|name| vec![name])
         }
-        (ThemeKind::Theme, Download::Icons { .. }) | (ThemeKind::Icons, Download::Theme(_)) => {
+        (ThemeKind::Theme, Download::Icons { .. }) | (ThemeKind::Icons, Download::Themes(_)) => {
             Err(failed(STORE_NAME, "it sent the other kind of download"))
         }
     })

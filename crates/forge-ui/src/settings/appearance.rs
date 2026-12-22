@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use super::Cx;
 use super::kit::{self, Btn, Check, Seg, TextBox};
-use crate::agent::port::decode_view;
+use crate::agent::port::{decode_view, refusal_code};
 use crate::agent::{AgentPort, PortCommandId, PortOutcome};
 use crate::appearance_toast::{self as notice, Change};
 use crate::drive::mark::AgentControl;
@@ -50,7 +50,7 @@ enum Pending {
         previous: Option<Value>,
     },
     Search,
-    Install,
+    Install(String),
     Import,
     Remove,
 }
@@ -146,7 +146,7 @@ fn builtin_entry(name: &str, theme: &Theme, appearance: Appearance) -> Entry {
 fn origin_tag(origin: &Origin) -> &'static str {
     match origin {
         Origin::BuiltIn => "built in",
-        Origin::Store | Origin::List => "Zed",
+        Origin::Store | Origin::List => "downloaded",
         Origin::Person => "imported",
         Origin::Agent { .. } => "agent",
         Origin::Plugin { .. } => "plugin",
@@ -181,6 +181,33 @@ fn value_input(key: &str, value: &Value) -> Value {
 }
 
 impl State {
+    pub fn show_sample_list(&mut self) {
+        let row = |(id, name, author): (&str, &str, &str)| StoreRow {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            kind: ThemeKind::Theme,
+            author: Some(author.to_owned()),
+            description: "MIT licence · github.com/example/theme".to_owned(),
+            downloads: None,
+        };
+        self.store = Some(Store {
+            rows: [
+                ("dracula", "Dracula", "Sample author"),
+                ("nord", "Nord", "Sample author"),
+                (
+                    "long",
+                    "A theme with quite a long name",
+                    "An author with a long name too",
+                ),
+            ]
+            .map(row)
+            .to_vec(),
+            ..Store::default()
+        });
+        self.pending
+            .insert(PortCommandId(0), Pending::Install("nord".to_owned()));
+    }
+
     fn value(&self, key: &str) -> Value {
         self.values
             .get(key)
@@ -416,25 +443,21 @@ impl State {
                     self.set(port, person, key, json!(name));
                 }
                 Do::Store => {
-                    let query = match self.filter.trim() {
-                        "" => "theme".to_owned(),
-                        text => text.to_owned(),
-                    };
                     self.store = Some(Store {
                         busy: true,
                         ..Store::default()
                     });
-                    let id = port.act(
-                        "theme.search",
-                        json!({"query": query, "kind": "theme"}),
-                        person,
-                    );
+                    let id = port.act("theme.search", json!({"kind": "theme"}), person);
                     self.pending.insert(id, Pending::Search);
                 }
                 Do::CloseStore => self.store = None,
-                Do::Install(id) => {
-                    let id = port.act("theme.install", json!({"id": id, "kind": "theme"}), person);
-                    self.pending.insert(id, Pending::Install);
+                Do::Install(theme) => {
+                    if let Some(store) = &mut self.store {
+                        store.message = None;
+                    }
+                    let input = json!({"id": theme, "kind": "theme"});
+                    let id = port.act("theme.install", input, person);
+                    self.pending.insert(id, Pending::Install(theme));
                 }
                 Do::Manage => self.manage = !self.manage,
                 Do::Import => {
@@ -510,7 +533,9 @@ pub fn apply(state: &mut State, id: PortCommandId, result: &Result<PortOutcome, 
             }
         }
         Pending::Search => {
-            let store = state.store.get_or_insert_with(Store::default);
+            let Some(store) = &mut state.store else {
+                return;
+            };
             store.busy = false;
             match result {
                 Ok(PortOutcome::Acted { outcome, .. }) => {
@@ -519,19 +544,49 @@ pub fn apply(state: &mut State, id: PortCommandId, result: &Result<PortOutcome, 
                     store.message = store
                         .rows
                         .is_empty()
-                        .then(|| "Nothing found in the store.".to_owned());
+                        .then(|| "The list is empty.".to_owned());
                 }
-                Ok(_) => store.message = Some("The store answered with something else.".to_owned()),
-                Err(message) => store.message = Some(message.clone()),
+                Ok(_) => {
+                    store.message = Some(
+                        "Forge got an answer it does not know. Close the list and open it again."
+                            .to_owned(),
+                    )
+                }
+                Err(message) => store.message = Some(plain_refusal(message)),
             }
         }
-        Pending::Install | Pending::Import | Pending::Remove => match result {
+        Pending::Install(_) => {
+            state.refresh = true;
+            if let Err(message) = result {
+                let message = Some(plain_refusal(message));
+                match &mut state.store {
+                    Some(store) => store.message = message,
+                    None => state.note = message,
+                }
+            }
+        }
+        Pending::Import | Pending::Remove => match result {
             Ok(_) => {
                 state.note = None;
                 state.refresh = true;
             }
             Err(message) => state.note = Some(message.clone()),
         },
+    }
+}
+
+/// The sentence a person needs, without the error code and the agent's next call.
+fn plain_refusal(message: &str) -> String {
+    let said = match refusal_code(message) {
+        Some(_) => message.split_once(": ").map_or(message, |(_, rest)| rest),
+        None => message,
+    };
+    let said = said.split(" (forge_").next().unwrap_or(said);
+    let said = said.strip_prefix("the theme list failed: ").unwrap_or(said);
+    let mut letters = said.chars();
+    match letters.next() {
+        Some(first) => format!("{}{}.", first.to_uppercase(), letters.as_str()),
+        None => String::new(),
     }
 }
 
@@ -595,7 +650,7 @@ pub fn show(ui: &mut Ui, state: &mut State, port: &mut dyn AgentPort, cx: &mut C
         ui,
         &theme,
         "Appearance",
-        "Themes and file icons come from Zed's extension store and apply at once. Each one stays its author's work under its own licence.",
+        "Pick how Forge looks. Themes and file icons apply at once, and each one stays its author's work under its own licence.",
     );
     if let Some(note) = &state.note {
         ui.add_space(theme.space.s8);
@@ -609,7 +664,11 @@ pub fn show(ui: &mut Ui, state: &mut State, port: &mut dyn AgentPort, cx: &mut C
     theme_section(ui, &theme, state, &mut filter, &mut todo);
     if let Some(store) = &state.store {
         ui.add_space(theme.space.s12);
-        store_panel(ui, &theme, store, &mut todo);
+        let getting = state.pending.values().find_map(|pending| match pending {
+            Pending::Install(id) => Some(id.as_str()),
+            _ => None,
+        });
+        store_panel(ui, &theme, store, getting, &state.themes, &mut todo);
     }
     if state.manage {
         ui.add_space(theme.space.s12);
@@ -725,7 +784,7 @@ fn theme_list(ui: &mut Ui, theme: &Theme, state: &State, filter: &mut String, to
                     todo.push(Do::Manage);
                 }
                 let store_w = ui.available_width();
-                let store = Btn::new("appearance.store", "Get themes from Zed's store")
+                let store = Btn::new("appearance.store", "Get themes")
                     .action("theme.search")
                     .width(store_w)
                     .show(ui, theme);
@@ -1049,13 +1108,20 @@ fn mock_app(ui: &mut Ui, theme: &Theme, body: Rect, strip: [Color32; 6]) {
     p.galley(send.min + pad, galley, bg);
 }
 
-fn store_panel(ui: &mut Ui, theme: &Theme, store: &Store, todo: &mut Vec<Do>) {
+fn store_panel(
+    ui: &mut Ui,
+    theme: &Theme,
+    store: &Store,
+    getting: Option<&str>,
+    themes: &[ThemeRow],
+    todo: &mut Vec<Do>,
+) {
     kit::card_frame(theme, None)
         .inner_margin(Margin::same(theme.space.s10 as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                kit::heading(ui, theme, "Zed's store");
+                kit::heading(ui, theme, "Get themes");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let close = Btn::new("appearance.store.close", "Close").show(ui, theme);
                     if close.clicked() {
@@ -1063,9 +1129,14 @@ fn store_panel(ui: &mut Ui, theme: &Theme, store: &Store, todo: &mut Vec<Do>) {
                     }
                 });
             });
+            kit::note(
+                ui,
+                theme,
+                "Install downloads the theme from its author's GitHub page. Other Zed theme files work too: Manage, then Import.",
+            );
             ui.add_space(theme.space.s8);
             if store.busy {
-                kit::note(ui, theme, "Searching…");
+                kit::note(ui, theme, "Loading…");
             }
             if let Some(message) = &store.message {
                 ui.label(
@@ -1076,20 +1147,41 @@ fn store_panel(ui: &mut Ui, theme: &Theme, store: &Store, todo: &mut Vec<Do>) {
             }
             for row in &store.rows {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(&row.name)
-                            .font(font_regular(theme.text.dense))
-                            .color(theme.colors.text),
-                    );
-                    if let Some(author) = &row.author {
-                        kit::note(ui, theme, author);
-                    }
+                    let about = match &row.author {
+                        Some(author) => format!("{author} · {}", row.description),
+                        None => row.description.clone(),
+                    };
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let install =
-                            Btn::new(&format!("appearance.store.install:{}", row.id), "Install")
-                                .action("theme.install")
-                                .protected()
-                                .show(ui, theme);
+                        let installed = themes.iter().any(|theme| theme.family == row.name);
+                        let (label, off) = if getting == Some(row.id.as_str()) {
+                            ("Installing…", Some("Forge is downloading it"))
+                        } else if installed {
+                            (
+                                "Installed",
+                                Some("A theme with this name is already in your themes. Remove it in Manage to install this one."),
+                            )
+                        } else if getting.is_some() {
+                            ("Install", Some("Another theme is downloading"))
+                        } else {
+                            ("Install", None)
+                        };
+                        let id = format!("appearance.store.install:{}", row.id);
+                        let mut button = Btn::new(&id, label).action("theme.install").protected();
+                        if let Some(reason) = off {
+                            button = button.disabled(reason);
+                        }
+                        let install = button.show(ui, theme);
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(&row.name)
+                                    .font(font_regular(theme.text.dense))
+                                    .color(theme.colors.text),
+                            );
+                            let about = RichText::new(&about)
+                                .font(font_regular(theme.text.meta))
+                                .color(theme.colors.text_muted);
+                            ui.add(egui::Label::new(about).truncate());
+                        });
                         if install.clicked() {
                             todo.push(Do::Install(row.id.clone()));
                         }

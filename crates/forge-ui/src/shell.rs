@@ -1278,6 +1278,12 @@ impl Shell {
         }
     }
 
+    pub fn open_sample_theme_list(&mut self) {
+        if self.sample_mode {
+            self.settings.appearance.show_sample_list();
+        }
+    }
+
     pub fn open_sample_heads_diff(&mut self) {
         if self.sample_mode {
             let lead = SessionId(1);

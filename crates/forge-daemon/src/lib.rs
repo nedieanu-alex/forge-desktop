@@ -60,6 +60,7 @@ mod setup_wire;
 mod surface_wire;
 mod terminal_wire;
 pub mod terminals;
+mod theme_list;
 mod themes_wire;
 mod token;
 mod transcript_wire;
@@ -74,7 +75,6 @@ mod workflow_runs;
 pub mod workflow_steps;
 mod workflow_triggers;
 mod workflow_wire;
-mod zed_store;
 
 pub use lock::InstanceLock;
 #[cfg(debug_assertions)]

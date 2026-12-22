@@ -36,7 +36,7 @@ use super::spec::{
     ActOutcome, ActionSpec, BindCtx, Class, EventSpec, ReadOutcome, RenderCtx, ResourceSpec, Scope,
     Undo,
 };
-use super::themes::{self, THEME_INSTALL, THEME_REMOVE, THEME_SEARCH};
+use super::themes::{self, THEME_INSTALL, THEME_REMOVE};
 use super::workflows::{self, WORKFLOW_DELETE, WORKFLOW_START};
 use crate::agent::SessionRow;
 use crate::hydra::{HeadId, HeadRecord, RoleId};
@@ -494,7 +494,6 @@ pub fn has_intent(id: &str) -> bool {
             | SESSION_DELETE
             | EVIDENCE_INVESTIGATION_DELETE
             | SESSION_REWIND
-            | THEME_SEARCH
             | THEME_INSTALL
             | MCP_SERVER_ADD
             | WORKFLOW_DELETE
@@ -600,7 +599,6 @@ pub fn intent(spec: &ActionSpec, input: &Value, ctx: &BindCtx) -> Intent {
         SESSION_DELETE => sessions::delete_intent(input, ctx),
         EVIDENCE_INVESTIGATION_DELETE => evidence::delete_intent(input, ctx),
         SESSION_REWIND => sessions::rewind_intent(input, ctx),
-        THEME_SEARCH => themes::search_intent(input, ctx),
         THEME_INSTALL => themes::install_intent(input, ctx),
         MCP_SERVER_ADD => mcp::add_intent(input, ctx),
         WORKFLOW_DELETE => workflows::delete_intent(input, ctx),

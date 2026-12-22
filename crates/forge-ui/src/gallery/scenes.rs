@@ -393,6 +393,11 @@ fn settings_search(shell: &mut Shell, env: &Env, _: usize) {
     shell.open_settings_at(Some("engines".to_owned()), Some("model".to_owned()));
 }
 
+fn settings_themes(shell: &mut Shell, env: &Env, index: usize) {
+    settings(shell, env, index);
+    shell.open_sample_theme_list();
+}
+
 fn index_popup(shell: &mut Shell, _: &Env, _: usize) {
     shell.open_sample_index_popup();
 }
@@ -1086,6 +1091,10 @@ pub const SCENES: &[Scene] = &[
     scene("evidence", THREE, Themes::Both, evidence, &[]),
     settings_page!("settings-general", 0),
     settings_page!("settings-appearance", 1),
+    arg(
+        scene("settings-themes", ONE, Themes::Both, settings_themes, &[]),
+        1,
+    ),
     real(arg(
         scene("settings-engines", ONE, Themes::Both, settings, &[]),
         2,

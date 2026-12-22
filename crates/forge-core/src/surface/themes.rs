@@ -85,8 +85,8 @@ const PATH: Prop = Prop {
 const QUERY: Prop = Prop {
     name: "query",
     ty: Ty::Str { max_len: 80 },
-    required: true,
-    help: "what to look for in the theme store",
+    required: false,
+    help: "a theme or author name; leave it out to see the whole list",
 };
 
 const STORE_ID: Prop = Prop {
@@ -168,20 +168,16 @@ pub static ACTIONS: [ActionSpec; 4] = [
     ActionSpec {
         id: THEME_SEARCH,
         feature: FEATURE,
-        help: "search the online theme store (a network call, the user is asked first)",
-        label: "Search the theme store",
-        class: Class::External,
+        help: "list the themes Forge can download, with author and licence; no network call",
+        label: "Find a theme",
+        class: Class::Read,
         scope: Scope::App,
         input: Schema {
             props: &[QUERY, KIND],
         },
         output: "ids",
         example: r#"{"query": "dracula"}"#,
-        errors: &[
-            SurfaceErrorCode::BadInput,
-            SurfaceErrorCode::NeedsApproval,
-            SurfaceErrorCode::Unavailable,
-        ],
+        errors: &[SurfaceErrorCode::BadInput, SurfaceErrorCode::Unavailable],
         undo: Undo::None,
         bind: bind_search,
         render: render_found,
@@ -191,8 +187,8 @@ pub static ACTIONS: [ActionSpec; 4] = [
     ActionSpec {
         id: THEME_INSTALL,
         feature: FEATURE,
-        help: "download a store theme or icon set by id (a network call, asks first)",
-        label: "Install a store theme",
+        help: "download a listed theme by id from its author's GitHub page (asks first)",
+        label: "Install a theme",
         class: Class::External,
         scope: Scope::App,
         input: Schema {
@@ -251,17 +247,6 @@ pub fn exposure(call: &ThemeCall) -> Exposure {
     }
 }
 
-pub fn search_intent(input: &Value, _ctx: &BindCtx) -> Intent {
-    Intent {
-        what: format!(
-            "Search the online theme store for \"{}\"",
-            cut(&text_of(input, "query"), NAME_CHARS)
-        ),
-        targets: vec!["a network request to the theme store".to_owned()],
-        undo: None,
-    }
-}
-
 pub fn install_intent(input: &Value, _ctx: &BindCtx) -> Intent {
     let (word, folder) = match kind_of(input) {
         ThemeKind::Theme => ("theme", "the themes folder"),
@@ -269,12 +254,14 @@ pub fn install_intent(input: &Value, _ctx: &BindCtx) -> Intent {
     };
     Intent {
         what: format!(
-            "Download the {word} \"{}\" from the online theme store",
+            "Download the {word} \"{}\" from its author's GitHub page",
             cut(&text_of(input, "id"), NAME_CHARS)
         ),
         targets: vec![
-            "a network download from the theme store".to_owned(),
-            format!("saved into {folder} of the Forge data folder"),
+            "a network download from raw.githubusercontent.com".to_owned(),
+            format!(
+                "saved into {folder} of the Forge data folder, over one with the same name if there is one"
+            ),
         ],
         undo: None,
     }
@@ -342,6 +329,16 @@ fn bind_search(input: &Value, _ctx: &BindCtx) -> Result<Request, SurfaceError> {
 }
 
 fn bind_install(input: &Value, _ctx: &BindCtx) -> Result<Request, SurfaceError> {
+    if kind_of(input) == ThemeKind::Icons {
+        return Err(teach(
+            SurfaceErrorCode::BadInput,
+            "the list has colour themes only".to_owned(),
+            None,
+            Some(format!(
+                "forge_do(\"{THEME_IMPORT}\", {{\"path\": \"…\", \"kind\": \"icons\"}}) imports an icon set folder"
+            )),
+        ));
+    }
     Ok(Request::Themes {
         call: ThemeCall::Install {
             id: text_of(input, "id"),
@@ -448,7 +445,7 @@ fn origin_word(origin: &Origin) -> String {
     match origin {
         Origin::BuiltIn => "built in".to_owned(),
         Origin::Person => "imported by a person".to_owned(),
-        Origin::Store => "from the store".to_owned(),
+        Origin::Store => "downloaded".to_owned(),
         Origin::List => "from the list".to_owned(),
         Origin::Agent { session } => format!("imported by session #{}", session.0),
         Origin::Plugin { id } => format!("plugin {}", cut(id, 32)),
@@ -461,10 +458,12 @@ fn page(
     params: &Value,
     id: &str,
     start: usize,
+    ctx: &RenderCtx,
 ) -> (String, Option<String>, usize) {
+    let for_agent = ctx.caller.is_some();
     let mut shown = 0;
     for line in lines {
-        if text.len() + 1 + line.len() > TEXT_CAP_BYTES - MORE_LINE_BYTES {
+        if for_agent && text.len() + 1 + line.len() > TEXT_CAP_BYTES - MORE_LINE_BYTES {
             break;
         }
         text.push('\n');
@@ -568,7 +567,7 @@ fn render_themes(
         "{THEMES} · {total} themes · rev {} · apply with forge_do(\"{SETTINGS_SET}\", {{\"key\": \"{THEME_KEY}\", \"text\": \"<name>\"}})",
         ctx.rev
     );
-    let (text, more, shown) = page(header, &lines, params, THEMES, start);
+    let (text, more, shown) = page(header, &lines, params, THEMES, start, ctx);
     let data = json!({"total": total, "rows": &rows[..shown]});
     let text = if ReadFormat::of(params) == ReadFormat::Json {
         data.to_string()
@@ -676,7 +675,7 @@ fn render_icons(
         rows.len(),
         ctx.rev
     );
-    let (text, more, shown) = page(header, &lines, params, ICONS, 0);
+    let (text, more, shown) = page(header, &lines, params, ICONS, 0, ctx);
     let data = json!({"total": rows.len(), "rows": &rows[..shown]});
     let text = if ReadFormat::of(params) == ReadFormat::Json {
         data.to_string()
@@ -760,6 +759,9 @@ fn store_line(row: &StoreRow) -> String {
     }
     if let Some(downloads) = row.downloads {
         line.push_str(&format!(" · {downloads} downloads"));
+    }
+    if !row.description.is_empty() {
+        line.push_str(&format!(" · {}", cut(&row.description, 80)));
     }
     line
 }
