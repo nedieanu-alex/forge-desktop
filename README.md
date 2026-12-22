@@ -108,12 +108,20 @@ cargo run --release -p forge-app
 
 </details>
 
+## Why it's public
+
+I built Forge for myself, because I wanted my coding agents to work as a team in one place. Then I figured it could help other people too, and that other people could help make it better. So here it is.
+
+If something breaks or you have an idea, open an issue. Pull requests from a fork are welcome. By sending one, you confirm that the work is yours and let me use it in Forge under any licence, including a commercial one.
+
 ## Status
 
 Forge is young, and version 0.1.0 says so. Windows is where it is built and tested most. The Mac version builds and starts, and has had little real use so far. Expect rough edges.
 
 ## Licence
 
-The source is here to read and to build for yourself. Forge is **not** open source: see [LICENSE](LICENSE) for what you may do. The open source parts inside it keep their own licences, credited in [NOTICE](NOTICE).
+Free for non-commercial use. You may read, build, change and share Forge under the [PolyForm Noncommercial License](LICENSE). Selling it, or using this code in anything commercial, needs my permission first.
+
+The parts made by others keep their own licences, credited in [NOTICE](NOTICE).
 
 <p align="center"><img src="assets/rule.svg" width="100%" alt=""><br><sub>Made with fire and Rust.</sub></p>
