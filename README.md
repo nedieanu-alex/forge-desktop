@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/tour.webp" width="100%" alt="A tour of Forge: a question from the lead, the team at work, source control with the git graph, the planner, an SEO audit and automations">
+  <img src="assets/tour.webp" width="100%" alt="A tour of Forge: a lead and its heads, one head up close, source control with the git graph, the planner, an SEO audit and automations">
 </p>
 <p align="center"><sub>Real screens from the app, filled with sample data.</sub></p>
 
