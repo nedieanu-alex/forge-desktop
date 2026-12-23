@@ -763,13 +763,7 @@ pub(super) fn age(at_ms: i64) -> String {
         .ok()
         .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
         .unwrap_or(at_ms);
-    let seconds = ((now - at_ms) / 1000).max(0);
-    match seconds {
-        0..60 => "just now".to_owned(),
-        60..3600 => format!("{}m ago", seconds / 60),
-        3600..86_400 => format!("{}h ago", seconds / 3600),
-        _ => format!("{}d ago", seconds / 86_400),
-    }
+    crate::usage_popover::ago_text(at_ms, now)
 }
 
 fn capitalise(text: &str) -> String {

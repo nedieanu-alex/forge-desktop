@@ -204,12 +204,13 @@ pub fn looks(line: &str, shell: Shell, base: &str) -> Option<Looks> {
             continue;
         };
         found.git |= program.text == "git";
+        found.follows |= program.text == "diff";
         for arg in args {
             let text = slashed(&arg.text, shell);
             let value = match text.strip_prefix('-') {
                 None => Some(text.as_str()),
                 Some(flag) => {
-                    found.follows |= follows(flag, shell);
+                    found.follows |= follows(&program.text, flag, shell);
                     text.split_once('=')
                         .map(|(_, value)| value)
                         .or_else(|| text.get(2..).filter(|_| !flag.starts_with('-')))
@@ -232,13 +233,13 @@ pub fn looks(line: &str, shell: Shell, base: &str) -> Option<Looks> {
     Some(found)
 }
 
-fn follows(flag: &str, shell: Shell) -> bool {
+fn follows(program: &str, flag: &str, shell: Shell) -> bool {
     if shell == Shell::PowerShell {
         return flag.eq_ignore_ascii_case("recurse");
     }
     match flag.strip_prefix('-') {
-        Some(long) => matches!(long, "follow" | "dereference" | "dereference-recursive"),
-        None => flag.contains(['L', 'R']),
+        Some(long) => long == "follow" || long.starts_with("der"),
+        None => flag.contains(['L', 'R']) || (program == "grep" && flag.contains('S')),
     }
 }
 
@@ -597,6 +598,9 @@ fn command(ask: &PermissionAsk, shell: Shell, root: &str, cwd: Option<&str>) -> 
         if !matches!(step.join, Join::And | Join::Start) {
             places.unsettle(step.join);
         }
+        if !read_only::exit_code_is_only_told(&step.words) {
+            return None;
+        }
         let mut found = Vec::new();
         for target in &step.writes {
             found.extend(places.write(target, root)?);
@@ -699,13 +703,11 @@ fn looked_at(words: &[Word], shell: Shell, places: &Places) -> Vec<Touch> {
 }
 
 fn worked(words: &[Word], shell: Shell, places: &Places, root: &str) -> Option<Vec<Touch>> {
-    let globs_are_safe = words.iter().all(|word| {
-        !word.globbed
-            || word
-                .text
-                .starts_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/'))
-    });
-    if words[0].globbed || !globs_are_safe {
+    if words[0].globbed
+        || words
+            .iter()
+            .any(|word| word.may_be_a_flag() || word.may_climb())
+    {
         return None;
     }
     let texts: Vec<String> = words
@@ -785,7 +787,7 @@ impl Line {
             return Some(());
         };
         if self.redirect {
-            if word.globbed {
+            if word.globbed || word.exit_code {
                 return None;
             }
             self.redirect = false;
@@ -886,7 +888,7 @@ fn bash_steps(line: &str) -> Option<Vec<Step>> {
             if let Some((text, length)) = heredoc(rest) {
                 out.word = Some(Word {
                     text,
-                    globbed: false,
+                    ..Word::default()
                 });
                 rest = &rest[length..];
                 continue;
@@ -900,10 +902,10 @@ fn bash_steps(line: &str) -> Option<Vec<Step>> {
                 let body = &rest[1..];
                 let end = body.find(c)?;
                 let text = &body[..end];
-                if text.contains('\r') || (c == '"' && text.contains(['$', '`', '\\'])) {
+                if text.contains('\r') {
                     return None;
                 }
-                out.word.get_or_insert_default().text.push_str(text);
+                out.word.get_or_insert_default().push_quoted(c, text)?;
                 step = end + 2;
             }
             ';' | '|' | '&' => step = out.separate(rest)?,
@@ -916,6 +918,10 @@ fn bash_steps(line: &str) -> Option<Vec<Step>> {
                 out.word.get_or_insert_default().text.push(c);
             }
             '=' if out.word.is_none() => return None,
+            '$' if rest.starts_with(read_only::EXIT_CODE) => {
+                out.word.get_or_insert_default().push_exit_code();
+                step = read_only::EXIT_CODE.len();
+            }
             '<' | '>' | '$' | '`' | '(' | ')' | '{' | '}' | '\\' | '!' | '#' | '~' => {
                 return None;
             }
@@ -1018,7 +1024,7 @@ fn powershell_steps(line: &str) -> Option<Vec<Step>> {
                 }
                 out.word = Some(Word {
                     text,
-                    globbed: false,
+                    ..Word::default()
                 });
                 step = length;
             }

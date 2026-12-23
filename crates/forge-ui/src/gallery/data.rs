@@ -404,7 +404,7 @@ pub fn stress_transcript(state: &mut AgentState) {
     feed.apply(state);
 }
 
-fn row(id: i64, title: &str, status: SessionStatus, hours: u64) -> SessionRow {
+pub fn row(id: i64, title: &str, status: SessionStatus, hours: u64) -> SessionRow {
     let now = forge_core::now_ms().max(0) as u64;
     SessionRow {
         session: Session {

@@ -153,7 +153,7 @@ fn render_run(reply: Reply, _input: &Value, _ctx: &RenderCtx) -> Result<ActOutco
             reply: VerifyReply::Started { run },
         } => Ok(ActOutcome {
             text: format!(
-                "check run #{} started\nwhen it ends: forge_wait([\"{VERIFY_FINISHED}\"], 55) then forge_read(\"{VERIFY_RUNS}\")",
+                "check run #{} started\nwhen it ends: forge_wait([\"{VERIFY_FINISHED}\"]) then forge_read(\"{VERIFY_RUNS}\")",
                 run.0
             ),
             data: json!({"run": run.0}),

@@ -638,7 +638,22 @@ fn score_card(
 ) {
     kit::card(ui, theme, None, theme.space.s12 as i8, |ui| {
         ui.set_width(ui.available_width());
-        let actions = 150.0;
+        let choices: Vec<Choice> = view
+            .runs
+            .iter()
+            .map(|row| Choice::new(&row.id.0.to_string(), &run_label(row)))
+            .collect();
+        let at = view
+            .runs
+            .iter()
+            .position(|row| row.id == report.row.id)
+            .unwrap_or(0);
+        let runs = Dropdown::new("seo.deep.runs", &choices, at);
+        let actions = if choices.len() > 1 {
+            runs.natural_width(ui, theme).max(150.0)
+        } else {
+            150.0
+        };
         let words = (ui.available_width() - RING - actions - 2.0 * theme.space.s16).max(160.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = theme.space.s16;
@@ -685,24 +700,11 @@ fn score_card(
                         DeepDo::Compare(None)
                     }));
                 }
-                if view.runs.len() > 1 {
-                    let choices: Vec<Choice> = view
-                        .runs
-                        .iter()
-                        .map(|row| Choice::new(&row.id.0.to_string(), &run_label(row)))
-                        .collect();
-                    let at = view
-                        .runs
-                        .iter()
-                        .position(|row| row.id == report.row.id)
-                        .unwrap_or(0);
-                    if let Some(index) = Dropdown::new("seo.deep.runs", &choices, at)
-                        .width(actions)
-                        .show(ui, theme)
-                        && let Some(row) = view.runs.get(index)
-                    {
-                        todo.push(Do::Deep(DeepDo::Open(row.id)));
-                    }
+                if choices.len() > 1
+                    && let Some(index) = runs.width(actions).show(ui, theme)
+                    && let Some(row) = view.runs.get(index)
+                {
+                    todo.push(Do::Deep(DeepDo::Open(row.id)));
                 }
             });
         });

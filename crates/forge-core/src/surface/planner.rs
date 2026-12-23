@@ -971,7 +971,7 @@ fn render_act(reply: Reply, input: &Value, ctx: &RenderCtx) -> Result<ActOutcome
             let s = session.0;
             let text = match turn {
                 Some(turn) => format!(
-                    "added task #{s} \"{title}\" · turn #{} started\nwatch: forge_wait([\"{SESSION_TURN_ENDED}\"], 55, session={s})",
+                    "added task #{s} \"{title}\" · turn #{} started\nwatch: forge_wait([\"{SESSION_TURN_ENDED}\"], session={s})",
                     turn.0
                 ),
                 None => format!(
@@ -1007,7 +1007,7 @@ fn render_act(reply: Reply, input: &Value, ctx: &RenderCtx) -> Result<ActOutcome
         }
         PlannerReply::Started { session, turn } => (
             format!(
-                "started task #{} · turn #{}\nwatch: forge_wait([\"{SESSION_TURN_ENDED}\"], 55, session={})",
+                "started task #{} · turn #{}\nwatch: forge_wait([\"{SESSION_TURN_ENDED}\"], session={})",
                 session.0, turn.0, session.0
             ),
             json!({"session": session.0, "turn": turn.0}),

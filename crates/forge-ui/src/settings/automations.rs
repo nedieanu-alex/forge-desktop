@@ -44,7 +44,7 @@ pub fn show(ui: &mut Ui, state: &mut State, port: &mut dyn AgentPort, cx: &mut C
         ui,
         &theme,
         Page::Automations.title(),
-        "Workflows can start from a webhook on this computer. Off until you turn it on; only you can change it.",
+        "Automations can start from a webhook on this computer. Off until you turn it on; only you can change it.",
     );
     ui.add_space(theme.space.s22);
     if let Some(error) = &state.read_error {
@@ -56,6 +56,7 @@ pub fn show(ui: &mut Ui, state: &mut State, port: &mut dyn AgentPort, cx: &mut C
         ui.add_space(theme.space.s8);
     }
     kit::heading(ui, &theme, "Webhook");
+    ui.add_space(theme.space.s10);
     let mut flip = false;
     kit::row(
         ui,
@@ -66,7 +67,7 @@ pub fn show(ui: &mut Ui, state: &mut State, port: &mut dyn AgentPort, cx: &mut C
                 ui,
                 &theme,
                 "Listen for webhook triggers",
-                "Opens a port on 127.0.0.1 only. Each workflow's webhook needs its own secret.",
+                "Opens a port on 127.0.0.1 only. Each automation's webhook needs its own secret.",
             );
         },
         |ui| {

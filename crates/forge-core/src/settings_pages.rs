@@ -53,7 +53,7 @@ pub const SETTINGS_SECTIONS: [SettingsSection; 10] = [
     },
     SettingsSection {
         title: "Project",
-        summary: "Code index and commands",
+        summary: "Code index and automations",
         parts: &["code_index", "automations"],
     },
     SettingsSection {
@@ -62,7 +62,7 @@ pub const SETTINGS_SECTIONS: [SettingsSection; 10] = [
         parts: &["vault", "remote"],
     },
     SettingsSection {
-        title: "Storage",
+        title: "Installed tools",
         summary: "Where files and tools live",
         parts: &["install_map"],
     },
@@ -216,7 +216,7 @@ pub fn page(slug: &str) -> Option<&'static PageInfo> {
 }
 
 pub fn page_for_key(key: &str) -> &'static str {
-    const PREFIXES: [(&str, &str); 23] = [
+    const PREFIXES: [(&str, &str); 24] = [
         ("appearance.", "appearance"),
         ("ui.open_in", "general"),
         ("ui.", "appearance"),
@@ -226,6 +226,7 @@ pub fn page_for_key(key: &str) -> &'static str {
         ("mcp.", "mcp"),
         ("plugins.", "plugins"),
         ("workspace.grant", "permissions"),
+        ("pc.", "permissions"),
         ("pair.", "pairs"),
         ("index.", "code_index"),
         ("automations.", "automations"),
@@ -299,6 +300,9 @@ pub fn search(query: &str) -> Vec<SettingHit> {
         }
     }
     for (order, spec) in SETTINGS.iter().enumerate() {
+        if spec.key.starts_with("assistant.") {
+            continue;
+        }
         let slug = page_for_key(spec.key);
         let Some(info) = page(slug) else {
             continue;

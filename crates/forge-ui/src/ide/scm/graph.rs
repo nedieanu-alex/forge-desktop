@@ -396,7 +396,7 @@ fn paint_lanes(
 fn badge_colors(theme: &Theme, kind: &RefKind) -> (Color32, Color32) {
     let c = theme.colors;
     match kind {
-        RefKind::Current => (c.accent_soft, c.accent_ink),
+        RefKind::Current => (theme.accent_tint(c.panel), c.accent_ink),
         _ => (c.surface, c.text),
     }
 }

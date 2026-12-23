@@ -17,7 +17,7 @@ pub const ICON_GLYPH: f32 = 18.0;
 pub fn icon_box(ui: &Ui, theme: &Theme, rect: Rect, icon: Icon, on: bool) {
     let c = theme.colors;
     let (fill, ink) = if on {
-        (c.accent_soft, c.accent_ink)
+        (theme.accent_tint(c.surface), c.accent_ink)
     } else {
         (c.selected, c.text_2)
     };

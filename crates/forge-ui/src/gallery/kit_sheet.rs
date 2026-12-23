@@ -203,8 +203,11 @@ fn rail(ui: &mut Ui, theme: &Theme) {
                 vec2(theme.sizes.rail_pill_w, theme.sizes.rail_pill_h),
             );
             if on {
-                ui.painter()
-                    .rect_filled(pill, CornerRadius::same(theme.radii.r8), c.accent_soft);
+                ui.painter().rect_filled(
+                    pill,
+                    CornerRadius::same(theme.radii.r8),
+                    theme.accent_tint(c.panel),
+                );
             }
             let side = theme.sizes.rail_icon;
             icon.paint(
@@ -257,7 +260,7 @@ fn controls(ui: &mut Ui, theme: &Theme) {
         Btn::new("sheet.stop_all", "Stop all")
             .danger()
             .show(ui, theme);
-        Btn::new("sheet.interrupt", "Interrupt")
+        Btn::new("sheet.interrupt", "Stop")
             .icon(icons::PAUSE)
             .show(ui, theme);
         Seg::new("sheet.mode", &MODES, Some(0)).show(ui, theme);

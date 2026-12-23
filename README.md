@@ -10,7 +10,7 @@
   <br>
   <img alt="No telemetry" src="https://img.shields.io/badge/telemetry-none-F5B942?style=for-the-badge&labelColor=1A1917">
   <img alt="No account" src="https://img.shields.io/badge/account-not%20needed-F5B942?style=for-the-badge&labelColor=1A1917">
-  <img alt="Version 0.1.0, early" src="https://img.shields.io/badge/version-0.1.0%20early-B49CFF?style=for-the-badge&labelColor=1A1917">
+  <img alt="Version 0.1.1, early" src="https://img.shields.io/badge/version-0.1.1%20early-B49CFF?style=for-the-badge&labelColor=1A1917">
 </p>
 
 <h3 align="center">Forge is a desktop app that runs your AI coding agents as a team.</h3>
@@ -134,7 +134,7 @@ If something breaks or you have an idea, open an issue. Pull requests from a for
 
 ## Status
 
-Forge is young, and version 0.1.0 says so. Windows is where it is built and tested most. The Mac version builds and starts, and has had little real use so far. Expect rough edges.
+Forge is young, and version 0.1.1 says so. Windows is where it is built and tested most. The Mac version builds and starts, and has had little real use so far. Expect rough edges.
 
 ## Licence
 

@@ -3,6 +3,10 @@
 //! Inter is the only text font (egui's default fonts are off), so the copy may only use glyphs
 //! Inter has. The test `ui_copy_has_no_glyphs_missing_from_inter` checks [`ALL`].
 
+pub fn plural(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
 pub const APP_CODE: &str = "Code";
 pub const APP_SEO: &str = "SEO";
 pub const APP_AUTOMATIONS: &str = "Automations";

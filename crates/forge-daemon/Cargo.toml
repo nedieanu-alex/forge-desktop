@@ -20,6 +20,7 @@ forge-core.workspace = true
 forge-canvas.workspace = true
 forge-browser = { path = "../forge-browser" }
 forge-paths.workspace = true
+forge-pc.workspace = true
 forge-store.workspace = true
 forge-engines = { path = "../forge-engines" }
 forge-evidence.workspace = true

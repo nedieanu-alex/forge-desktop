@@ -1,4 +1,4 @@
-use forge_core::ipc_view::{PanelCall, Side, ViewCall, ViewState};
+use forge_core::ipc_view::{AppScreen, PanelCall, Side, ViewCall, ViewState};
 
 use super::*;
 
@@ -31,17 +31,45 @@ impl Shell {
 
     fn apply_view_call(&mut self, call: ViewCall) {
         match call {
-            ViewCall::Panel(PanelCall::Toggle { side }) => self.toggle_side(side),
+            ViewCall::Panel(PanelCall::Toggle { side, open: None }) => self.toggle_side(side),
+            ViewCall::Panel(PanelCall::Toggle {
+                side,
+                open: Some(open),
+            }) => self.set_side(side, open),
             ViewCall::Panel(PanelCall::Show { item }) => {
                 if let Some(item) = RailItem::from_slug(&item) {
                     self.show_rail_item(item);
+                } else if let Some(screen) = AppScreen::from_slug(&item) {
+                    self.show_app_screen(screen);
                 } else {
-                    let valid: Vec<&str> = RailItem::ALL.iter().map(|item| item.slug()).collect();
+                    let valid: Vec<&str> = RailItem::ALL
+                        .iter()
+                        .map(|item| item.slug())
+                        .chain(AppScreen::ALL.iter().map(|screen| screen.slug()))
+                        .collect();
                     self.refuse_view_call(
                         "Unknown panel item",
                         format!(
                             "{item:?} is not a panel item. Use one of: {}.",
                             valid.join(", ")
+                        ),
+                    );
+                }
+            }
+            ViewCall::Panel(PanelCall::Chat { session }) => {
+                let here = self
+                    .state
+                    .sessions
+                    .iter()
+                    .any(|row| row.session.id == session);
+                if here {
+                    self.show_session(session);
+                } else {
+                    self.refuse_view_call(
+                        "That chat is not in the open project",
+                        format!(
+                            "Call project.switch for the project of session #{} first, then show it again.",
+                            session.0
                         ),
                     );
                 }
@@ -65,6 +93,21 @@ impl Shell {
         }
     }
 
+    fn show_app_screen(&mut self, screen: AppScreen) {
+        match screen {
+            AppScreen::Chat => {
+                self.show_code_app();
+                if self.mode == LayoutMode::Ide {
+                    self.right_visible = true;
+                    self.ide.right_tab = crate::ide::right::RightTab::Agent;
+                }
+            }
+            AppScreen::Seo => self.open_seo(),
+            AppScreen::Automations => self.open_automations(),
+            AppScreen::Assistant => self.show_assistant_for_agent(),
+        }
+    }
+
     fn refuse_view_call(&mut self, title: &str, sub: String) {
         self.set_toast(Toast {
             tone: ToastTone::Refused,
@@ -72,6 +115,23 @@ impl Shell {
             sub,
             undo: None,
         });
+    }
+
+    fn set_side(&mut self, side: Side, open: bool) {
+        if open && !self.side_available() {
+            self.show_code_app();
+        }
+        if open && side == Side::Bottom && self.mode == LayoutMode::Agentic {
+            self.set_layout_mode(LayoutMode::Ide);
+        }
+        let is_open = match side {
+            Side::Left => self.side_item().is_some(),
+            Side::Bottom => self.bottom_visible,
+            Side::Right => self.right_visible,
+        };
+        if is_open != open {
+            self.toggle_side(side);
+        }
     }
 
     fn toggle_side(&mut self, side: Side) {
@@ -90,7 +150,7 @@ impl Shell {
         self.open_settings(self.settings.page);
     }
 
-    pub(super) fn view_state(&self) -> ViewState {
+    pub(super) fn view_state(&self, ctx: &egui::Context) -> ViewState {
         let route = match (self.app, self.route) {
             (AppKind::Seo, Route::Main) => "seo".to_owned(),
             (AppKind::Automations, Route::Main) => "automations".to_owned(),
@@ -115,6 +175,13 @@ impl Shell {
                 LayoutMode::Agentic => self.state.focused_head(),
             },
             window_open: true,
+            bottom_open: Some(self.mode == LayoutMode::Ide && self.bottom_visible),
+            right_open: Some(self.right_visible_for_width(ctx)),
+            browser_open: Some(self.browser.is_some()),
+            session: self.state.selected,
+            project: self.state.project.as_ref().map(|project| project.id),
+            handled: self.state.last_view_call,
+            unconfirmed: false,
         }
     }
 
@@ -122,7 +189,7 @@ impl Shell {
         if self.sample_mode || self.port.is_none() {
             return;
         }
-        let state = self.view_state();
+        let state = self.view_state(ctx);
         if self.view_report.last.as_ref() == Some(&state) {
             return;
         }

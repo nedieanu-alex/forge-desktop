@@ -794,11 +794,13 @@ fn paint_column(
     let dot = theme.sizes.chip_dot_large;
     let shown = state.shown(slot).count();
     let painter = ui.painter();
-    painter.circle_filled(
-        pos2(head.left() + s.s4 + dot / 2.0, head.center().y),
-        dot / 2.0,
-        tint,
-    );
+    let mark = pos2(head.left() + s.s4 + dot / 2.0, head.center().y);
+    match card::state_dot(column) {
+        Some(state) => state.paint(painter, mark, theme),
+        None => {
+            painter.circle_filled(mark, dot / 2.0, tint);
+        }
+    }
     let count = painter.text(
         pos2(head.right() - s.s4, head.center().y),
         Align2::RIGHT_CENTER,

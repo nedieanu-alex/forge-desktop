@@ -1,16 +1,19 @@
 use forge_core::SessionId;
 use forge_core::hydra::McpScope;
 use forge_core::surface::approval::asks_always;
-use forge_core::surface::catalogue::{validate_act, validate_read};
+use forge_core::surface::catalogue::{act_example, read_example, validate_act, validate_read};
+use forge_core::surface::error::refusal;
+use forge_core::surface::find::stem;
 use forge_core::surface::plugins::is_dynamic_id;
 use forge_core::surface::{
-    Class, DynamicLine, FindKind, FindLine, SurfaceError, SurfaceErrorCode, catalogue,
+    Class, DynamicLine, FindKind, SurfaceError, SurfaceErrorCode, catalogue,
 };
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
 use crate::rpc::{tool_error, tool_success};
-use crate::tools::{ToolBackend, clamp_wait_budget, object_schema, parse_args};
+use crate::tools::{ToolBackend, object_schema, parse_args};
 
 const MAX_FIND_LINES: usize = 40;
 const MAX_NAME: usize = 64;
@@ -18,7 +21,74 @@ const MAX_TOPICS: usize = 8;
 const MAX_BATCH_STEPS: usize = 10;
 const MAX_QUERY: usize = 80;
 const MAX_FEATURE: usize = 32;
-const WAIT_MAX_S: u32 = 55;
+
+const EXAMPLES: [(&str, &str); 5] = [
+    ("forge_find", r#"{"query": "session"}"#),
+    (
+        "forge_read",
+        r#"{"resource": "sessions", "params": {"limit": 5}}"#,
+    ),
+    (
+        "forge_do",
+        r#"{"action": "terminal.run", "input": {"command": "cargo test"}}"#,
+    ),
+    (
+        "forge_wait",
+        r#"{"topics": ["session.turn.ended"], "budget_s": 30}"#,
+    ),
+    (
+        "forge_batch",
+        r#"{"steps": [{"read": "sessions"}, {"do": "session.create"}]}"#,
+    ),
+];
+
+struct Native {
+    prefix: &'static str,
+    shown: &'static [&'static str],
+    about: &'static str,
+    words: &'static [&'static str],
+}
+
+const NATIVE: [Native; 3] = [
+    Native {
+        prefix: "browser_",
+        shown: &["browser_navigate", "browser_snapshot", "browser_screenshot"],
+        about: "open, read and picture a web page",
+        words: &[
+            "browse",
+            "browser",
+            "click",
+            "navigate",
+            "page",
+            "screenshot",
+            "url",
+            "web",
+            "website",
+        ],
+    },
+    Native {
+        prefix: "forge_ui_",
+        shown: &["forge_ui_snapshot", "forge_ui_screenshot", "forge_ui_click"],
+        about: "see and use the Forge window",
+        words: &[
+            "button",
+            "click",
+            "dialog",
+            "screen",
+            "screenshot",
+            "see",
+            "window",
+        ],
+    },
+    Native {
+        prefix: "subagent_",
+        shown: &["subagent_create", "subagent_wait", "subagent_list"],
+        about: "give work to a Hydra head and collect it",
+        words: &[
+            "agent", "delegate", "head", "helper", "parallel", "subagent",
+        ],
+    },
+];
 
 pub(crate) fn schemas() -> Vec<Value> {
     vec![
@@ -48,11 +118,11 @@ pub(crate) fn schemas() -> Vec<Value> {
         }),
         json!({
             "name": "forge_wait",
-            "description": "Wait until a Forge event happens, up to budget_s. Costs nothing while waiting.",
+            "description": "Wait until a Forge event happens. budget_s: only for a shorter wait. Costs nothing.",
             "inputSchema": object_schema(&["topics"], json!({
                 "topics": {"type": "array", "items": {"type": "string"}, "maxItems": MAX_TOPICS},
                 "session": {"type": "integer"},
-                "budget_s": {"type": "integer", "minimum": 1, "maximum": WAIT_MAX_S}
+                "budget_s": {"type": "integer", "minimum": 1}
             }))
         }),
         json!({
@@ -103,9 +173,17 @@ struct DoArgs {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WaitArgs {
+    #[serde(deserialize_with = "one_or_many")]
     topics: Vec<String>,
     session: Option<i64>,
     budget_s: Option<u32>,
+}
+
+fn one_or_many<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<String>, D::Error> {
+    match Value::deserialize(input)? {
+        Value::String(topic) => Ok(vec![topic]),
+        topics => serde_json::from_value(topics).map_err(serde::de::Error::custom),
+    }
 }
 
 #[derive(Deserialize)]
@@ -134,13 +212,13 @@ pub(crate) async fn call<B: ToolBackend>(
 ) -> Value {
     let outcome = match name {
         "forge_find" => find(arguments, backend).await,
-        "forge_read" => match parse_args::<ReadArgs>(arguments) {
+        "forge_read" => match args_of::<ReadArgs>(name, arguments) {
             Ok(args) => read_step(backend, args.resource, args.params).await,
-            Err(err) => Err(err.message().to_owned()),
+            Err(text) => Err(text),
         },
-        "forge_do" => match parse_args::<DoArgs>(arguments) {
+        "forge_do" => match args_of::<DoArgs>(name, arguments) {
             Ok(args) => do_step(backend, args.action, args.input).await,
-            Err(err) => Err(err.message().to_owned()),
+            Err(text) => Err(text),
         },
         "forge_wait" => wait(arguments, backend, max_wait_s).await,
         "forge_batch" => batch(arguments, backend).await,
@@ -150,6 +228,16 @@ pub(crate) async fn call<B: ToolBackend>(
         Ok(text) => tool_success(&text),
         Err(text) => tool_error(&text),
     }
+}
+
+fn args_of<T: DeserializeOwned>(tool: &str, arguments: Value) -> Result<T, String> {
+    parse_args(arguments).map_err(|err| {
+        let example = EXAMPLES
+            .iter()
+            .find(|(name, _)| *name == tool)
+            .map_or(String::new(), |(name, input)| format!("{name} {input}"));
+        bad_input(err.message().to_owned(), &example)
+    })
 }
 
 fn error_text(err: &SurfaceError) -> String {
@@ -172,7 +260,7 @@ fn bad_input(message: String, example: &str) -> String {
 }
 
 async fn find<B: ToolBackend>(arguments: Value, backend: &B) -> Result<String, String> {
-    let args: FindArgs = parse_args(arguments).map_err(|err| err.message().to_owned())?;
+    let args: FindArgs = args_of("forge_find", arguments)?;
     let too_long =
         |value: &Option<String>, max: usize| value.as_ref().is_some_and(|v| v.len() > max);
     if too_long(&args.query, MAX_QUERY) || too_long(&args.feature, MAX_FEATURE) {
@@ -218,44 +306,6 @@ fn features_text() -> String {
     text
 }
 
-struct Line<'a> {
-    kind: FindKind,
-    id: &'a str,
-    feature: &'a str,
-    signature: &'a str,
-    output: &'a str,
-    class: Option<Class>,
-    help: &'a str,
-}
-
-impl<'a> From<&'a FindLine> for Line<'a> {
-    fn from(line: &'a FindLine) -> Self {
-        Line {
-            kind: line.kind,
-            id: line.id,
-            feature: line.feature,
-            signature: &line.signature,
-            output: line.output,
-            class: line.class,
-            help: line.help,
-        }
-    }
-}
-
-impl<'a> From<&'a DynamicLine> for Line<'a> {
-    fn from(line: &'a DynamicLine) -> Self {
-        Line {
-            kind: line.kind,
-            id: &line.id,
-            feature: &line.feature,
-            signature: &line.signature,
-            output: &line.output,
-            class: line.class,
-            help: &line.help,
-        }
-    }
-}
-
 fn find_text(
     query: Option<&str>,
     feature: Option<&str>,
@@ -265,37 +315,101 @@ fn find_text(
     if query.is_none() && feature.is_none() {
         return features_text();
     }
-    let found = catalogue().find(query, feature);
-    let mut lines: Vec<Line<'_>> = found
+    let more: Vec<DynamicLine> = more
         .iter()
-        .map(Line::from)
-        .chain(
-            more.iter()
-                .filter(|line| is_dynamic_id(&line.id))
-                .map(Line::from),
-        )
+        .filter(|line| is_dynamic_id(&line.id))
+        .cloned()
         .collect();
-    if lines.is_empty() {
-        return "0 matches\nnext: forge_find() lists everything".to_owned();
-    }
-    lines.sort_by(|a, b| a.feature.cmp(b.feature));
-    let total = lines.len();
-    let mut text = if total == 1 {
-        "1 match".to_owned()
-    } else {
-        format!("{total} matches")
+    let found = catalogue().search(query, feature, &more);
+    let own = own_example(query);
+    let native = match (&own, query) {
+        (None, Some(query)) => native_lines(query, scope),
+        _ => String::new(),
     };
-    for line in lines.iter().take(MAX_FIND_LINES) {
-        text.push('\n');
-        text.push_str(&find_line(line, scope));
+    let lines = |lines: &[DynamicLine]| -> String {
+        lines
+            .iter()
+            .map(|line| format!("\n{}", find_line(line, scope)))
+            .collect()
+    };
+    let (exact, close) = found.lines.split_at(found.exact);
+    let shown = exact.len().min(MAX_FIND_LINES);
+    let mut text = match (exact.len(), close.len()) {
+        (0, 0) if native.is_empty() => {
+            return "0 matches\nnext: try one plain word; forge_find() lists everything".to_owned();
+        }
+        (0, 0) => "no entry has those words, but this turn has".to_owned(),
+        (0, _) => "no entry has all of those words; closest:".to_owned(),
+        (1, _) => "1 match".to_owned(),
+        (total, _) => format!("{total} matches"),
+    };
+    text.push_str(&native);
+    text.push_str(&lines(&exact[..shown]));
+    if let Some(example) = own {
+        text.push_str(&format!("\nexample: {example}"));
     }
-    if total > MAX_FIND_LINES {
-        text.push_str(&format!("\n{} more; add a word", total - MAX_FIND_LINES));
+    if exact.is_empty() {
+        text.push_str(&lines(close));
+    } else if !close.is_empty() {
+        text.push_str("\nalso close:");
+        text.push_str(&lines(close));
+    }
+    if let Some(cut) = cut_line(query, feature, &exact[shown..]) {
+        text.push_str(&cut);
     }
     text
 }
 
-fn find_line(line: &Line<'_>, scope: McpScope) -> String {
+fn own_example(query: Option<&str>) -> Option<String> {
+    let id = query?.trim();
+    let cat = catalogue();
+    let action = cat.actions.iter().find(|a| a.id == id);
+    let resource = cat.resources.iter().find(|r| r.id == id);
+    action
+        .map(|spec| act_example(spec))
+        .or_else(|| resource.map(|spec| read_example(spec)))
+}
+
+fn native_lines(query: &str, scope: McpScope) -> String {
+    let asked: Vec<String> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .map(stem)
+        .collect();
+    let has = scope.tool_names();
+    NATIVE
+        .iter()
+        .filter(|native| native.words.iter().any(|word| asked.contains(&stem(word))))
+        .filter_map(|native| {
+            let names: Vec<&str> = native
+                .shown
+                .iter()
+                .copied()
+                .filter(|name| has.contains(name))
+                .collect();
+            (!names.is_empty()).then(|| {
+                format!(
+                    "\ntool  {}   call by name: {}",
+                    names.join(", "),
+                    native.about
+                )
+            })
+        })
+        .collect()
+}
+
+fn cut_line(query: Option<&str>, feature: Option<&str>, left: &[DynamicLine]) -> Option<String> {
+    let first = left.first()?;
+    let narrow = match (query, feature) {
+        (Some(query), None) => format!(
+            "add a word, or a feature: forge_find({query:?}, feature=\"{}\")",
+            first.feature
+        ),
+        _ => "add a word".to_owned(),
+    };
+    Some(format!("\n{} more; {narrow}", left.len()))
+}
+
+fn find_line(line: &DynamicLine, scope: McpScope) -> String {
     let kind = match line.kind {
         FindKind::Read => "read",
         FindKind::Do => "do",
@@ -304,25 +418,51 @@ fn find_line(line: &Line<'_>, scope: McpScope) -> String {
     let mut text = format!("{kind:<6}{}({})", line.id, line.signature);
     if !line.output.is_empty() {
         text.push_str(" → ");
-        text.push_str(line.output);
+        text.push_str(&line.output);
     }
-    let asks = asks_always(line.id);
-    let tag = match line.class {
-        Some(Class::Write) if scope.allows_build() && asks => Some("write · asks the user"),
-        Some(Class::Write) if scope.allows_build() => Some("write"),
-        Some(Class::Write) if asks => Some("write · needs Build · asks the user"),
-        Some(Class::Write) => Some("write · needs Build"),
-        Some(Class::External) => Some("external"),
-        Some(Class::Destructive) => Some("destructive"),
-        Some(Class::Admin) => Some("people only"),
-        Some(Class::Read) | None => None,
+    let asks = asks_always(&line.id);
+    let (class, asks) = match line.class {
+        Some(Class::Write) => ("write", asks),
+        Some(Class::External) => ("external", true),
+        Some(Class::Destructive) => ("destructive", true),
+        Some(Class::Admin) => ("people only", false),
+        Some(Class::Read) | None => ("", false),
     };
-    if let Some(tag) = tag {
-        text.push_str(&format!("   [{tag}]"));
+    let mut tags = vec![class];
+    let own_session = catalogue()
+        .action(&line.id)
+        .is_ok_and(|spec| spec.self_service && spec.class == Class::Write);
+    if !scope.allows_build() && !own_session && !matches!(line.class, Some(Class::Admin)) {
+        tags.push("needs Build");
+    }
+    if asks {
+        tags.push("asks the user");
+    }
+    if !class.is_empty() {
+        text.push_str(&format!("   [{}]", tags.join(" · ")));
     }
     text.push_str("   ");
-    text.push_str(line.help);
+    text.push_str(&line.help);
     text
+}
+
+fn called_native(asked: &str, scope: McpScope, err: SurfaceError) -> SurfaceError {
+    let name = asked.strip_prefix("mcp__forge__").unwrap_or(asked);
+    if scope.tool_names().contains(&name) {
+        return refusal(
+            err.code,
+            format!("`{name}` is a tool of its own"),
+            Some(format!("call {name} directly, with its own arguments")),
+        );
+    }
+    if NATIVE.iter().any(|native| name.starts_with(native.prefix)) {
+        return refusal(
+            err.code,
+            format!("`{name}` is a separate tool that this turn does not have"),
+            Some("forge_find(\"words\") for another way, or ask the user".to_owned()),
+        );
+    }
+    err
 }
 
 async fn read_step<B: ToolBackend>(
@@ -333,7 +473,7 @@ async fn read_step<B: ToolBackend>(
     let params = if params.is_null() { json!({}) } else { params };
     let spec = catalogue()
         .resource(&resource)
-        .map_err(|e| error_text(&e))?;
+        .map_err(|e| error_text(&called_native(&resource, backend.scope(), e)))?;
     validate_read(spec, &params).map_err(|e| error_text(&e))?;
     match backend.read(resource, params).await {
         Ok(Ok(outcome)) => Ok(outcome.text),
@@ -351,7 +491,7 @@ async fn do_step<B: ToolBackend>(
     match catalogue().action(&action) {
         Ok(spec) => validate_act(spec, &input).map_err(|e| error_text(&e))?,
         Err(_) if is_dynamic_id(&action) => {}
-        Err(err) => return Err(error_text(&err)),
+        Err(err) => return Err(error_text(&called_native(&action, backend.scope(), err))),
     }
     match backend.act(action, input).await {
         Ok(Ok(outcome)) => Ok(match outcome.undo {
@@ -368,7 +508,7 @@ async fn wait<B: ToolBackend>(
     backend: &B,
     max_wait_s: u32,
 ) -> Result<String, String> {
-    let args: WaitArgs = parse_args(arguments).map_err(|err| err.message().to_owned())?;
+    let args: WaitArgs = args_of("forge_wait", arguments)?;
     let example = "forge_wait([\"session.turn.ended\"], 30)";
     if args.topics.is_empty() || args.topics.len() > MAX_TOPICS {
         return Err(bad_input(
@@ -379,7 +519,10 @@ async fn wait<B: ToolBackend>(
     for topic in &args.topics {
         catalogue().event(topic).map_err(|e| error_text(&e))?;
     }
-    let budget = clamp_wait_budget(args.budget_s, max_wait_s.min(WAIT_MAX_S)).max(1);
+    let budget = args
+        .budget_s
+        .unwrap_or(max_wait_s)
+        .clamp(1, max_wait_s.max(1));
     match backend
         .wait(args.topics, args.session.map(SessionId), budget)
         .await
@@ -394,7 +537,7 @@ async fn wait<B: ToolBackend>(
 }
 
 async fn batch<B: ToolBackend>(arguments: Value, backend: &B) -> Result<String, String> {
-    let args: BatchArgs = parse_args(arguments).map_err(|err| err.message().to_owned())?;
+    let args: BatchArgs = args_of("forge_batch", arguments)?;
     let example = "forge_batch([{\"read\": \"sessions\"}, {\"do\": \"session.create\"}])";
     if args.steps.is_empty() || args.steps.len() > MAX_BATCH_STEPS {
         return Err(bad_input(

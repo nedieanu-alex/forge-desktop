@@ -169,6 +169,41 @@ impl EngineEvent {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct TurnAnswer {
+    said: String,
+    pieces: String,
+}
+
+impl TurnAnswer {
+    pub fn feed(&mut self, event: &EngineEvent) {
+        match event {
+            EngineEvent::TextDelta { text } => self.pieces.push_str(text),
+            EngineEvent::TextFinal { text } => {
+                if !text.trim().is_empty() {
+                    self.said.clone_from(text);
+                }
+                self.pieces.clear();
+            }
+            EngineEvent::ToolCallStarted { .. } => {
+                if !self.pieces.trim().is_empty() {
+                    self.said = std::mem::take(&mut self.pieces);
+                }
+                self.pieces.clear();
+            }
+            _ => {}
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        if self.pieces.trim().is_empty() {
+            &self.said
+        } else {
+            &self.pieces
+        }
+    }
+}
+
 /// Cumulative token usage. Fields are optional only because a source may omit them.
 /// Cost is integer microdollars; no backend estimates a cost it does not know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

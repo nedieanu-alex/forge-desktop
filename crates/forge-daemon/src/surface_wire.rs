@@ -63,7 +63,7 @@ use crate::plugins_wire::PluginsPort;
 use crate::server::{ConnectionState, Shared, handle_request};
 use crate::terminal_wire::Pass;
 
-pub(crate) const MAX_WAIT_S: u32 = 55;
+pub(crate) const MAX_WAIT_S: u32 = crate::turns::MAX_WAIT_S;
 const MAX_WAIT_LINES: usize = 20;
 const MAX_CROSS_SESSION: u32 = 8;
 
@@ -781,6 +781,7 @@ fn workflow_may_run(
         || PEOPLE_ONLY_REMOTE.contains(&id)
         || feature == APPROVALS_FEATURE
         || feature == PERMISSIONS_FEATURE
+        || feature == forge_core::surface::pc::FEATURE
     {
         return Err(people_only_for_workflows(id));
     }
@@ -1156,11 +1157,10 @@ fn not_found(message: String, next: Option<&str>) -> SurfaceError {
     }
 }
 
+const LIST_SESSIONS: &str = "forge_read(\"sessions\") lists this project's sessions";
+
 fn no_session(session: SessionId) -> SurfaceError {
-    not_found(
-        format!("no session #{}", session.0),
-        Some("forge_read(\"sessions\") lists this project's sessions"),
-    )
+    not_found(format!("no session #{}", session.0), Some(LIST_SESSIONS))
 }
 
 fn own_session_refusal(req: &Request) -> Option<&'static str> {
@@ -1450,7 +1450,14 @@ fn from_ipc(err: IpcError) -> SurfaceError {
         | IpcErrorCode::PairError
         | IpcErrorCode::Internal => SurfaceErrorCode::Internal,
     };
-    refuse(code, err.message)
+    let next = match err.code {
+        IpcErrorCode::NoSuchSession => Some(LIST_SESSIONS.to_owned()),
+        _ => None,
+    };
+    SurfaceError {
+        next,
+        ..refuse(code, err.message)
+    }
 }
 
 pub(crate) async fn caller(shared: &Shared, cap: Option<&McpCap>) -> Result<Caller, SurfaceError> {
@@ -1893,13 +1900,28 @@ async fn run_typed(
                     SurfaceErrorCode::BadInput | SurfaceErrorCode::NotFound
                 )
             {
-                refusal.next = Some(format!(
-                    "forge_find(\"{id}\") shows the input and an example; fix it and call again"
-                ));
+                teach_input(&mut refusal, id);
             }
             Err(refusal)
         }
     }
+}
+
+fn teach_input(refusal: &mut SurfaceError, id: &str) {
+    let cat = catalogue();
+    let signature = match (cat.action(id), cat.resource(id)) {
+        (Ok(spec), _) => {
+            refusal.example = Some(format!("forge_do(\"{id}\", {})", spec.example));
+            spec.input.signature()
+        }
+        (Err(_), Ok(spec)) => spec.params.signature(),
+        (Err(_), Err(_)) => String::new(),
+    };
+    refusal.next = Some(if signature.is_empty() {
+        format!("forge_find(\"{id}\") shows its input")
+    } else {
+        format!("fix the input and call again; {id}({signature})")
+    });
 }
 
 async fn rev(shared: &Shared) -> u64 {
@@ -1919,9 +1941,21 @@ pub(crate) fn act<'a>(
     input: serde_json::Value,
 ) -> ReplyFuture<'a> {
     Box::pin(async move {
-        Reply::Act {
-            result: act_outcome(shared, connection, cap.as_ref(), person, action, &input).await,
+        let before = match &cap {
+            Some(_) => rev(shared).await,
+            None => 0,
+        };
+        let result = act_outcome(shared, connection, cap.as_ref(), person, action, &input).await;
+        let took = match &result {
+            Ok(_) => true,
+            Err(err) => err.code == SurfaceErrorCode::NeedsApproval,
+        };
+        if let (Some(cap), true) = (&cap, took) {
+            shared
+                .caps
+                .note_heard(cap, |heard| heard.acted(action, &input, before));
         }
+        Reply::Act { result }
     })
 }
 
@@ -2094,7 +2128,12 @@ async fn act_outcome(
                 ..err
             })?,
         (Caller::Agent { .. }, _) if grant.ask && approval::sets_forge_up(spec.id) => {
-            crate::setup_wire::card_notes(shared, spec.id, &mut typed).await?
+            ACTOR
+                .scope(
+                    caller.session(),
+                    crate::setup_wire::card_notes(shared, spec.id, &mut typed),
+                )
+                .await?
         }
         (
             Caller::Agent { session, .. },
@@ -2237,7 +2276,7 @@ fn wait_for_turns(project: ProjectId, id: &str) -> SurfaceError {
             "another session's turn is running in project {}, so `{id}` could not run even if the user allowed it",
             project.0
         ),
-        format!("forge_wait([\"{SESSION_TURN_ENDED}\"], 55), then ask again"),
+        format!("forge_wait([\"{SESSION_TURN_ENDED}\"]), then ask again"),
     )
 }
 
@@ -2279,7 +2318,7 @@ fn runs_once_allowed(
                     session.0, turn.0
                 ),
                 format!(
-                    "{SESSION_INTERRUPT} it, or forge_wait([\"{SESSION_TURN_ENDED}\"], 55), then ask again"
+                    "{SESSION_INTERRUPT} it, or forge_wait([\"{SESSION_TURN_ENDED}\"]), then ask again"
                 ),
             )),
             None => Ok(()),
@@ -2359,7 +2398,7 @@ async fn ask_person(
     });
     let (view, mut answer) = opened.map_err(|why| SurfaceError {
         next: Some(format!(
-            "wait for the user to answer the open cards (forge_wait([\"{APPROVAL_DECIDED}\"], 55)), then ask again"
+            "wait for the user to answer the open cards (forge_wait([\"{APPROVAL_DECIDED}\"])), then ask again"
         )),
         ..refuse(SurfaceErrorCode::Busy, format!("{why}; nothing was asked"))
     })?;
@@ -2658,16 +2697,25 @@ async fn event_line(
     deliver(spec, event, own, project)
 }
 
-fn decided_id(event: &Event) -> Option<ApprovalId> {
+fn event_session(event: &Event) -> Option<SessionId> {
+    topic_session(&event.topic).or_else(|| {
+        ["/approval/asker/session", "/session"]
+            .iter()
+            .find_map(|at| event.payload.pointer(at)?.as_i64())
+            .map(SessionId)
+    })
+}
+
+fn own_decision(event: &Event, me: Option<SessionId>) -> Option<ApprovalId> {
     if event.kind != APPROVAL_DECIDED {
         return None;
     }
-    event
-        .payload
-        .get("approval")?
-        .get("id")?
-        .as_u64()
-        .map(ApprovalId)
+    let approval = event.payload.get("approval")?;
+    let asker = approval.get("asker")?.get("session")?.as_i64()?;
+    if me != Some(SessionId(asker)) {
+        return None;
+    }
+    approval.get("id")?.as_u64().map(ApprovalId)
 }
 
 async fn wait_outcome(
@@ -2691,12 +2739,9 @@ async fn wait_outcome(
     let own = caller.project();
     let workspace = reads_workspace(&caller);
     if let Some(session) = session {
-        let project = session_project(shared, session).await.ok_or_else(|| {
-            refuse(
-                SurfaceErrorCode::NotFound,
-                format!("no session #{}", session.0),
-            )
-        })?;
+        let project = session_project(shared, session)
+            .await
+            .ok_or_else(|| no_session(session))?;
         if own.is_some_and(|own| own != project) {
             return Err(needs_grant(project));
         }
@@ -2704,10 +2749,20 @@ async fn wait_outcome(
     let last: Option<EventSeq> = blocking(&shared.store, |s| s.last_event_seq())
         .await
         .map_err(|err| internal(&err))?;
-    let start = match (after, last) {
-        (Some(after), Some(last)) => Some(EventSeq(after.min(last.0))),
-        (_, last) => last,
+    let newest = last.map_or(0, |seq| seq.0);
+    let heard = match (cap, after) {
+        (Some(cap), None) => Some(shared.caps.heard(cap)),
+        _ => None,
     };
+    let start = match (after, &heard) {
+        (Some(after), _) => Some(after),
+        (None, Some(heard)) => specs
+            .iter()
+            .map(|spec| heard.up_to(spec.topic, session).unwrap_or(newest))
+            .min(),
+        (None, None) => None,
+    };
+    let start = last.map(|last| EventSeq(start.unwrap_or(last.0).min(last.0)));
     let mut rev = start.map_or(0, |seq| seq.0);
     let hears_approvals = specs.iter().any(|spec| spec.topic == APPROVAL_DECIDED);
     if let (Some(cap), true) = (cap, hears_approvals) {
@@ -2722,7 +2777,7 @@ async fn wait_outcome(
     }
     let mut subscription = shared
         .hub
-        .subscribe(start, session.map(Topic::session))
+        .subscribe(start, None)
         .await
         .map_err(|err| internal(&err))?;
     let deadline = tokio::time::Instant::now() + wait_budget(budget_s);
@@ -2740,12 +2795,32 @@ async fn wait_outcome(
             Ok(None) | Err(_) => break,
         };
         rev = event.seq.0;
+        let about = event_session(&event);
+        if session.is_some_and(|session| about.map_or(topics.is_empty(), |about| about != session))
+        {
+            continue;
+        }
+        if let Some(heard) = &heard
+            && let Some(spec) = specs.iter().find(|spec| spec.hub_kind == event.kind)
+            && event.seq.0 <= heard.up_to(spec.topic, about.or(session)).unwrap_or(newest)
+        {
+            continue;
+        }
+        if let (Some(cap), true, Some(id)) =
+            (cap, hears_approvals, own_decision(&event, caller.session()))
+        {
+            lines.extend(shared.approvals.take_unheard(cap, id));
+            continue;
+        }
         if let Some(line) = event_line(shared, &specs, &event, own, workspace, &mut owners).await {
-            if let (Some(cap), Some(id)) = (cap, decided_id(&event)) {
-                shared.approvals.heard(cap, id);
-            }
             lines.push(line);
         }
+    }
+    if let Some(cap) = cap {
+        let topics = specs.iter().map(|spec| spec.topic);
+        shared
+            .caps
+            .note_heard(cap, |heard| heard.waited(topics, session, rev));
     }
     Ok(WaitOutcome {
         timed_out: lines.is_empty(),

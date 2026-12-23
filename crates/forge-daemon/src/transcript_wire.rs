@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, HashMap};
 
 use forge_core::agent::{AgentEvent, TurnRow};
-use forge_core::engine::EngineEvent;
+use forge_core::engine::{EngineEvent, TurnAnswer};
 use forge_core::ipc::{IpcError, IpcErrorCode, Reply};
 use forge_core::ipc_session::{
     LinkKind, SessionLink, SessionReply, ToolTally, TranscriptPage, TranscriptTurn,
 };
 use forge_core::surface::sessions::{
-    ANSWER_CHARS, FULL_ANSWER_CHARS, MAX_TURNS, PROMPT_CHARS, clip_chars,
+    ANSWER_CHARS, FULL_ANSWER_CHARS, MAX_TURNS, PROMPT_CHARS, answer_part, clip_chars,
 };
 use forge_core::{Event, EventSeq, SessionId, Topic};
 use forge_store::{Store, StoreError};
@@ -20,7 +20,7 @@ const PAGE: usize = 2_000;
 #[derive(Default)]
 struct Folded {
     prompt: String,
-    answer: String,
+    answer: TurnAnswer,
     tools: Vec<ToolTally>,
     calls: HashMap<String, usize>,
 }
@@ -30,8 +30,8 @@ impl Folded {
         let Ok(engine) = serde_json::from_value::<EngineEvent>(event.payload.clone()) else {
             return;
         };
+        self.answer.feed(&engine);
         match engine {
-            EngineEvent::TextFinal { text } if !text.trim().is_empty() => self.answer = text,
             EngineEvent::ToolCallStarted { id, name, .. } => {
                 let index = match self.tools.iter().position(|tool| tool.name == name) {
                     Some(index) => index,
@@ -143,7 +143,7 @@ pub(crate) fn last_answer(
     let mut folded = fold_events(store, session, &[row])?;
     Ok(folded
         .remove(&row.n)
-        .map(|turn| turn.answer)
+        .map(|turn| turn.answer.text().to_owned())
         .unwrap_or_default())
 }
 
@@ -167,7 +167,7 @@ fn page(
     session: SessionId,
     before: Option<u32>,
     turns: u8,
-    full_turn: Option<u32>,
+    part: Option<(u32, u32)>,
 ) -> Result<Option<TranscriptPage>, StoreError> {
     let row = match store.session_row(session) {
         Ok(row) => row,
@@ -175,23 +175,24 @@ fn page(
         Err(err) => return Err(err),
     };
     let rows = store.turns(session)?;
-    let wanted = pick(&rows, before, turns, full_turn);
+    let wanted = pick(&rows, before, turns, part.map(|(n, _)| n));
     let mut folded = fold_events(store, session, &wanted)?;
-    let answer_chars = if full_turn.is_some() {
-        FULL_ANSWER_CHARS
-    } else {
-        ANSWER_CHARS
+    let (from, keep) = match part {
+        Some((_, from)) => (from as usize, FULL_ANSWER_CHARS),
+        None => (0, ANSWER_CHARS),
     };
     let turns = wanted
         .iter()
         .map(|row| {
             let fold = folded.remove(&row.n).unwrap_or_default();
+            let (answer, answer_chars) = answer_part(fold.answer.text(), from, keep);
             TranscriptTurn {
                 n: row.n,
                 mode: row.mode,
                 engine: engine_name(row),
                 prompt: clip_chars(&fold.prompt, PROMPT_CHARS),
-                answer: clip_chars(&fold.answer, answer_chars),
+                answer,
+                answer_chars,
                 tools: fold.tools,
                 outcome: row.outcome,
                 input_tokens: row.input_tokens,
@@ -218,10 +219,10 @@ pub(crate) async fn transcript(
     session: SessionId,
     before: Option<u32>,
     turns: u8,
-    full_turn: Option<u32>,
+    part: Option<(u32, u32)>,
 ) -> Result<Reply, IpcError> {
     let found = blocking(&shared.store, move |store| {
-        page(store, session, before, turns, full_turn)
+        page(store, session, before, turns, part)
     })
     .await
     .map_err(|err| IpcError {
@@ -234,7 +235,7 @@ pub(crate) async fn transcript(
             message: format!("no session #{}", session.0),
         });
     };
-    if let Some(n) = full_turn
+    if let Some((n, _)) = part
         && page.turns.is_empty()
     {
         return Err(IpcError {

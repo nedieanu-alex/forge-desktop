@@ -231,7 +231,7 @@ fn section_row(
     ui.painter()
         .rect_filled(rect, CornerRadius::same(theme.radii.r10), fill);
     let (tile_fill, ink) = if on {
-        (c.accent_soft, c.accent_ink)
+        (theme.accent_tint(c.selected), c.accent_ink)
     } else {
         (c.surface_2, c.text_2)
     };

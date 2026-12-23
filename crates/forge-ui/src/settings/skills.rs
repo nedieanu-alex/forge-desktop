@@ -563,7 +563,7 @@ fn pack_card(
         vec2(side, side),
     );
     let (tile_fill, tile_ink) = if pack.on {
-        (c.accent_soft, c.accent_ink)
+        (theme.accent_tint(c.surface_2), c.accent_ink)
     } else {
         (c.selected, c.text_2)
     };

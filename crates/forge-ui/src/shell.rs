@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 
 use egui::{CentralPanel, Color32, CornerRadius, Frame, Margin, Panel, RichText, Stroke, Ui};
 use forge_core::agent::{AgentMode, SessionPatch, SessionStatus};
+use forge_core::surface::workflows::{
+    GateWaitingEvent, RunFinishedEvent, WORKFLOW_GATE_WAITING, WORKFLOW_RUN_FINISHED,
+};
 use forge_core::{Project, ProjectId, SessionId, now_ms};
 
 use crate::agent::state::{AgentState, Focus};
@@ -18,7 +21,7 @@ use crate::automations::AutomationsState;
 use crate::browser::{
     BrowserAction, BrowserDrawers, BrowserOutput, BrowserPane, BrowserPort, show_browser,
 };
-use crate::composer::{ComposerOutput, show_composer};
+use crate::composer::ComposerOutput;
 use crate::copy;
 use crate::editor::SaveMode;
 use crate::evidence::EvidenceState;
@@ -47,10 +50,12 @@ use crate::transcript::{HeadsEnv, TranscriptAction, show_transcript_with};
 use crate::workspace::{ParkedDraft, ParkedWorkspace, WorkspaceSaver, Workspaces};
 
 mod assist;
+mod assistant;
 mod body;
 mod center;
 pub mod crash_notice;
 mod head_focus;
+pub mod pc_banner;
 mod screens_kept;
 mod view_apply;
 
@@ -100,7 +105,9 @@ pub enum Route {
     Planner,
     Artifacts,
     Evidence,
+    Assistant,
     KitSheet,
+    ShapeSheet,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,6 +310,7 @@ struct NoticeToast {
     project: forge_core::ProjectId,
     root: Option<PathBuf>,
     kind: NoticeKind,
+    workflow: Option<forge_core::ipc_workflow::WorkflowSlug>,
 }
 
 const TOAST_SECS: f64 = 8.0;
@@ -409,6 +417,7 @@ pub struct Shell {
     automations: AutomationsState,
     toast: Option<Toast>,
     crash_notice: crash_notice::State,
+    pc: pc_banner::State,
     kept: screens_kept::Kept,
     goto: Option<Goto>,
     workspaces: Workspaces,
@@ -416,7 +425,7 @@ pub struct Shell {
     workspace_load: Option<(ProjectId, crate::agent::PortCommandId)>,
     /// Drafts whose first Send was still creating its session when the person switched
     /// project: they go out in their own project when the reply arrives.
-    inflight_drafts: HashMap<crate::agent::PortCommandId, DraftSession>,
+    inflight_drafts: HashMap<crate::agent::PortCommandId, InflightDraft>,
     workspace_saver: WorkspaceSaver,
     event_interest: Option<Vec<SessionId>>,
     /// Name and folder of each parked project, for the close heads-up and saving its files.
@@ -430,22 +439,31 @@ pub struct Shell {
     notify_prefs: NotifyPrefs,
     notify_read: Option<crate::agent::PortCommandId>,
     notify_stale: bool,
+    notify_read_for: Option<Option<forge_core::ProjectId>>,
     notice_toast: Option<NoticeToast>,
     toast_clock: Option<ToastClock>,
     assist: crate::composer::assist::ProjectAssist,
     assist_skills: assist::SkillRead,
     usage: crate::usage_popover::UsagePopover,
+    assistant: assistant::AssistantScreen,
 }
 
 #[derive(Default)]
 struct DraftSession {
     ui: crate::agent::state::SessionUi,
     settings: forge_core::agent::SessionSettings,
+    chosen: bool,
     allow_all: crate::composer::allow::AllowAll,
     creating: Option<crate::agent::PortCommandId>,
     /// The create command of a "New session" pressed with this draft filled in: the new
     /// session's composer receives the draft when it has none of its own.
     carry: Option<crate::agent::PortCommandId>,
+}
+
+struct InflightDraft {
+    draft: DraftSession,
+    project: ProjectId,
+    assistant: bool,
 }
 
 /// A tool-install suggestion on the same drive as the project. Windows has drives; macOS does
@@ -520,6 +538,7 @@ impl Shell {
             automations: AutomationsState::default(),
             toast: None,
             crash_notice: crash_notice::State::default(),
+            pc: pc_banner::State::default(),
             kept: screens_kept::Kept::default(),
             goto: None,
             workspaces: Workspaces::default(),
@@ -537,11 +556,13 @@ impl Shell {
             notify_prefs: NotifyPrefs::default(),
             notify_read: None,
             notify_stale: true,
+            notify_read_for: None,
             notice_toast: None,
             toast_clock: None,
             assist: Default::default(),
             assist_skills: Default::default(),
             usage: Default::default(),
+            assistant: Default::default(),
         }
     }
 
@@ -648,6 +669,12 @@ impl Shell {
     pub fn open_kit_sheet(&mut self) {
         if self.sample_mode {
             self.route = Route::KitSheet;
+        }
+    }
+
+    pub fn open_shape_sheet(&mut self) {
+        if self.sample_mode {
+            self.route = Route::ShapeSheet;
         }
     }
 
@@ -768,6 +795,8 @@ impl Shell {
             self.open_artifacts();
         } else if target == Route::Evidence {
             self.open_evidence();
+        } else if target == Route::Assistant {
+            self.open_assistant();
         } else {
             self.open_planner();
         }
@@ -851,7 +880,8 @@ impl Shell {
             }
             Route::Evidence => crate::evidence::show(ui, &mut self.evidence, port, &mut cx),
             Route::KitSheet => crate::gallery::kit_sheet::show(ui, cx.theme),
-            Route::Main => {}
+            Route::ShapeSheet => crate::gallery::assistant::show_sheet(ui, cx.theme),
+            Route::Main | Route::Assistant => {}
         }
     }
 
@@ -922,22 +952,18 @@ impl Shell {
             Some(Goto::Back) => self.close_screen(),
             Some(Goto::Planner) => self.open_planner(),
             Some(Goto::Automations(site)) => self.open_automations_for_site(site),
-            Some(Goto::Session(session)) => {
-                self.state.selected = Some(session);
-                self.route = Route::Main;
-            }
+            Some(Goto::Session(session)) => self.show_session(session),
             None => {}
         }
     }
 
-    fn show_crash_notice(&mut self, ui: &mut Ui) {
+    fn show_crash_notice(&mut self, ui: &mut Ui, top: f32) {
         let person = self.person_target();
         if let Some(port) = self.port.as_deref_mut() {
             self.crash_notice.pump(port, person);
         }
-        let lifted = self.toast.is_some();
         if let Some(crash_notice::Action::Open(report)) =
-            self.crash_notice.show(ui, &self.theme, lifted)
+            self.crash_notice.show(ui, &self.theme, top)
         {
             self.settings.updates.open_report(report);
             self.open_settings(Page::Updates);
@@ -948,6 +974,39 @@ impl Shell {
         if self.sample_mode {
             self.settings.updates.load_sample();
             self.open_settings(Page::Updates);
+        }
+    }
+
+    fn show_pc_banner(&mut self, ui: &mut Ui) -> f32 {
+        if let Some(port) = self.port.as_deref_mut() {
+            self.pc.pump(port);
+        }
+        let Some(session) = self.pc.used_by() else {
+            return 0.0;
+        };
+        let title = self
+            .state
+            .sessions
+            .iter()
+            .find(|row| row.session.id == session)
+            .map(|row| row.session.title.as_str());
+        let title = match title {
+            Some(title) => title,
+            None if self.assistant.state.session() == Some(session) => {
+                forge_core::ipc_session::ASSISTANT_TITLE
+            }
+            None => "A chat in another project",
+        };
+        self.pc.show(ui, &self.theme, title, now_ms())
+    }
+
+    pub fn pc_use(&self) -> Option<&forge_core::ipc_pc::PcLease> {
+        self.pc.lease()
+    }
+
+    pub fn open_sample_pc_use(&mut self, lease: forge_core::ipc_pc::PcLease) {
+        if self.sample_mode {
+            self.pc.set_lease(Some(lease));
         }
     }
 
@@ -1026,12 +1085,16 @@ impl Shell {
             ToastTone::Undone => c.text_muted,
             ToastTone::Refused => c.warn,
             ToastTone::Notice => match notice.map(|notice| notice.kind) {
-                Some(NoticeKind::NeedsYou) => c.warn,
-                Some(NoticeKind::Finished { failed: true }) => c.error,
+                Some(NoticeKind::NeedsYou | NoticeKind::RunWaiting) => c.warn,
+                Some(NoticeKind::Finished { failed: true } | NoticeKind::RunFailed) => c.error,
                 _ => c.review,
             },
         };
-        let open_root = notice.and_then(|notice| notice.root.clone());
+        let open_run = notice.and_then(|notice| Some((notice.project, notice.workflow.clone()?)));
+        let open_root = notice
+            .filter(|_| open_run.is_none())
+            .and_then(|notice| notice.root.clone());
+        let mut run_clicked = false;
         let mut open_clicked = false;
         let mut undo_clicked = false;
         let mut dismissed = false;
@@ -1109,7 +1172,7 @@ impl Shell {
                                 dismissed = close.clicked();
                             });
                         });
-                        if open_root.is_none() && toast.undo.is_none() {
+                        if open_root.is_none() && open_run.is_none() && toast.undo.is_none() {
                             return;
                         }
                         ui.add_space(theme.space.s8);
@@ -1130,6 +1193,16 @@ impl Shell {
                             };
                             let undo = toast.undo.is_some().then(|| button("Undo"));
                             let open = open_root.is_some().then(|| button("Open project"));
+                            let run = open_run.is_some().then(|| button("See the run"));
+                            if let Some(run) = run {
+                                crate::drive::mark::AgentControl::button(
+                                    "toast.open_run",
+                                    "See the run",
+                                )
+                                .protected()
+                                .attach(ui, &run);
+                                run_clicked = run.clicked();
+                            }
                             if let Some(undo) = undo {
                                 crate::drive::mark::AgentControl::button("toast.undo", "Undo")
                                     .attach(ui, &undo);
@@ -1170,6 +1243,13 @@ impl Shell {
             self.toast = None;
             if let Some(root) = open_root {
                 self.open_project(root);
+            }
+        } else if run_clicked {
+            self.toast = None;
+            if let Some((project, workflow)) = open_run {
+                self.open_automations();
+                self.automations.focus_project(None);
+                self.automations.select(project, workflow);
             }
         } else if undo_clicked {
             let person = self.person_target();
@@ -1555,7 +1635,10 @@ impl Shell {
         self.ide
             .snapshot_into(project.id, &project.root, &mut workspace, true);
         self.screens_into(project.id, &mut workspace);
-        self.draft_into(&self.draft, &project.root, &mut workspace);
+        let (selected, draft) = self.persons_place();
+        workspace.selected = selected;
+        draft_into(draft, &project.root, &mut workspace);
+        assistant_draft_into(self.assistants_draft(), &project.root, &mut workspace);
         workspace
     }
 
@@ -1625,26 +1708,6 @@ impl Shell {
         {
             pane.restore_order(workspace.browser_order.clone());
         }
-    }
-
-    fn draft_into(&self, draft: &DraftSession, root: &Path, workspace: &mut ParkedWorkspace) {
-        workspace.no_session_draft = ParkedDraft {
-            text: draft.ui.draft.clone(),
-            attachments: draft
-                .ui
-                .attachments
-                .iter()
-                .map(|path| {
-                    if path.is_relative() {
-                        root.join(path)
-                    } else {
-                        path.clone()
-                    }
-                })
-                .collect(),
-            queued: Vec::new(),
-        };
-        workspace.no_session_settings = Some(draft.settings.clone());
     }
 
     fn write_workspace(&mut self, project: ProjectId, workspace: &ParkedWorkspace) -> Vec<String> {
@@ -1806,6 +1869,7 @@ impl Shell {
         if self.sample_mode {
             return;
         }
+        self.leave_assistant();
         self.finish_workspace_load();
         let Some(project) = self.state.project.clone() else {
             return;
@@ -1817,10 +1881,19 @@ impl Shell {
         self.park_screens(project.id, &mut workspace);
         let mut draft = std::mem::take(&mut self.draft);
         if let Some(creating) = draft.creating.take() {
-            self.inflight_drafts.insert(creating, draft);
+            self.inflight_drafts.insert(
+                creating,
+                InflightDraft {
+                    draft,
+                    project: project.id,
+                    assistant: false,
+                },
+            );
         } else {
-            self.draft_into(&draft, &project.root, &mut workspace);
+            draft_into(&draft, &project.root, &mut workspace);
         }
+        let draft = self.take_assistant_draft();
+        assistant_draft_into(&draft, &project.root, &mut workspace);
         self.write_workspace(project.id, &workspace);
         self.parked_meta
             .insert(project.id, (project.name.clone(), project.root.clone()));
@@ -1878,18 +1951,73 @@ impl Shell {
         }
         self.restore_screens(project.id, workspace);
         self.state.restore_sessions(workspace);
-        if self.draft.ui.draft.is_empty() && self.draft.ui.attachments.is_empty() {
-            self.draft
-                .ui
-                .draft
-                .clone_from(&workspace.no_session_draft.text);
-            self.draft
-                .ui
-                .attachments
-                .clone_from(&workspace.no_session_draft.attachments);
-            if let Some(settings) = &workspace.no_session_settings {
-                self.draft.settings = settings.clone();
+        let draft = self.persons_draft_mut();
+        if restore_draft(draft, &workspace.no_session_draft)
+            && let Some(settings) = &workspace.no_session_settings
+        {
+            draft.settings = settings.clone();
+        }
+        let draft = self.assistants_draft_mut();
+        if restore_draft(draft, &workspace.assistant_draft)
+            && let Some(settings) = &workspace.assistant_settings
+        {
+            draft.settings = settings.clone();
+            draft.chosen = true;
+        }
+    }
+
+    fn return_inflight_draft(&mut self, inflight: InflightDraft, why: &str) {
+        let InflightDraft {
+            draft,
+            project,
+            assistant,
+        } = inflight;
+        if self.state.project.as_ref().map(|open| open.id) == Some(project) {
+            let target = if assistant {
+                self.assistants_draft_mut()
+            } else {
+                self.persons_draft_mut()
+            };
+            if target.ui.draft.is_empty() && target.ui.attachments.is_empty() {
+                target.settings = draft.settings;
+                target.chosen = draft.chosen;
+                target.allow_all = draft.allow_all;
             }
+            put_before(&mut target.ui.draft, &draft.ui.draft);
+            target.ui.attachments.splice(0..0, draft.ui.attachments);
+            target.ui.last_error = Some(why.to_owned());
+            return;
+        }
+        let saved = match self.workspaces.get(project) {
+            Some(workspace) => Some(workspace.clone()),
+            None => self
+                .port
+                .as_mut()
+                .and_then(|port| port.read_workspace_now(project))
+                .and_then(|(json, unsaved)| ParkedWorkspace::from_saved(&json, unsaved)),
+        };
+        let mut workspace = saved.unwrap_or_default();
+        let (target, settings, chosen) = if assistant {
+            (
+                &mut workspace.assistant_draft,
+                &mut workspace.assistant_settings,
+                draft.chosen,
+            )
+        } else {
+            (
+                &mut workspace.no_session_draft,
+                &mut workspace.no_session_settings,
+                true,
+            )
+        };
+        if target.is_empty() && chosen {
+            *settings = Some(draft.settings);
+        }
+        put_before(&mut target.text, &draft.ui.draft);
+        target.attachments.splice(0..0, draft.ui.attachments);
+        self.write_workspace(project, &workspace);
+        if let Some(parked) = self.workspaces.get_mut(project) {
+            *parked = workspace;
         }
     }
 
@@ -1975,9 +2103,13 @@ impl Shell {
         self.evidence.state_fingerprint().hash(&mut hasher);
         self.browser_tab().hash(&mut hasher);
         self.browser_order().hash(&mut hasher);
-        self.state.selected.hash(&mut hasher);
-        self.draft.ui.draft.hash(&mut hasher);
-        self.draft.ui.attachments.hash(&mut hasher);
+        let (selected, draft) = self.persons_place();
+        selected.hash(&mut hasher);
+        draft.ui.draft.hash(&mut hasher);
+        draft.ui.attachments.hash(&mut hasher);
+        let draft = self.assistants_draft();
+        draft.ui.draft.hash(&mut hasher);
+        draft.ui.attachments.hash(&mut hasher);
         for row in &self.state.sessions {
             if let Some(ui) = self.state.session_ui.get(&row.session.id) {
                 row.session.id.hash(&mut hasher);
@@ -2020,8 +2152,21 @@ impl Shell {
     }
 
     /// A draft that was creating its session when the project changed: send it there.
-    fn send_inflight_draft(&mut self, created: &forge_core::Session, draft: DraftSession) {
-        let session = created.id;
+    fn send_inflight_draft(
+        &mut self,
+        created: &forge_core::agent::SessionRow,
+        inflight: InflightDraft,
+    ) {
+        let InflightDraft {
+            draft, assistant, ..
+        } = inflight;
+        let session = created.session.id;
+        let own = draft.chosen || !assistant;
+        let settings = if own {
+            &draft.settings
+        } else {
+            &created.settings
+        };
         let Some(prompt) =
             forge_core::attach::prompt_for_send(&draft.ui.draft, draft.ui.attachments.len())
         else {
@@ -2030,23 +2175,25 @@ impl Shell {
         let start = crate::agent::state::build_start_turn_with(
             session,
             prompt,
-            &draft.settings,
+            settings,
             &self.state.pairs,
             draft.ui.attachments.clone(),
             None,
         );
         if let Some(port) = &mut self.port {
-            port.update_session(
-                session,
-                SessionPatch {
-                    title: None,
-                    settings: Some(draft.settings),
-                },
-            );
+            if own {
+                port.update_session(
+                    session,
+                    SessionPatch {
+                        title: None,
+                        settings: Some(settings.clone()),
+                    },
+                );
+            }
             if draft.allow_all != crate::composer::allow::AllowAll::Ask {
                 crate::composer::allow::allow_session(
                     port.as_mut(),
-                    created.project,
+                    created.session.project,
                     session,
                     draft.allow_all,
                 );
@@ -2450,7 +2597,9 @@ impl Shell {
             pane.native_page = None;
             pane.ask_agent = composer_shown;
         }
-        self.drain_port();
+        self.sync_assistant(ui.ctx());
+        self.drain_port(ui.ctx());
+        self.sync_assistant(ui.ctx());
         self.pump_seen(ui.ctx());
         self.pump_screens_kept();
         self.pump_notifications(ui.ctx());
@@ -2516,6 +2665,7 @@ impl Shell {
         }
         self.drain_browser_port(ui.ctx());
         self.sync_project_layout();
+        self.pump_assistant(ui.ctx());
         self.issue_followups();
         if self.mode == LayoutMode::Ide && self.ide.restoring() {
             self.ide.pump_restore();
@@ -2592,7 +2742,10 @@ impl Shell {
                 open: self.seo.open,
             }),
         };
-        let title = title_bar_nav(ui, &self.theme, &mut input, nav);
+        let mut title = title_bar_nav(ui, &self.theme, &mut input, nav);
+        let banner = self.show_pc_banner(ui);
+        self.palette.set_drop(banner);
+        title.dev_button.max.y += banner;
         if let Some(id) = title.seo_pick {
             self.seo.select(id);
         }
@@ -2603,6 +2756,14 @@ impl Shell {
             self.seo.request_run_all();
         }
         if self.app != input_app && self.route != Route::Main {
+            self.route = Route::Main;
+        }
+        if title.logo_clicked {
+            let now = ui.input(|input| input.time);
+            if self.assistant.state.presses.press(now) {
+                self.toggle_screen(Route::Assistant);
+            }
+        } else if title.tab_clicked && self.route == Route::Assistant {
             self.route = Route::Main;
         }
         if title.new_task_clicked {
@@ -2693,6 +2854,7 @@ impl Shell {
             .show(ui, |ui| self.show_body(ui))
             .inner;
         self.apply_heads_actions(body.heads);
+        self.fade_assistant(ui.ctx());
         self.report_view(ui.ctx());
         let sessions_output = body.sessions;
         let left = body.left;
@@ -2703,7 +2865,7 @@ impl Shell {
         self.dialogs(ui);
         self.pump_stop(ui.ctx());
         self.show_toast(ui, toast_start, left);
-        self.show_crash_notice(ui);
+        self.show_crash_notice(ui, center.top());
         self.apply_goto();
         if let Some(run) = self.palette.show_confirm(ui, &self.theme) {
             self.apply_palette_run(run);
@@ -3129,7 +3291,7 @@ impl Shell {
         }
     }
 
-    fn drain_port(&mut self) {
+    fn drain_port(&mut self, ctx: &egui::Context) {
         if self.sample_mode {
             return;
         }
@@ -3153,6 +3315,7 @@ impl Shell {
             self.on_workspace_loaded(&event);
             self.on_workspace_cleanup(&event);
             self.on_notify_prefs(&event);
+            self.on_automation_event(ctx, &event);
             self.usage.on_event(&event);
             self.on_assist_event(&event);
             self.on_stop_event(&event);
@@ -3168,7 +3331,7 @@ impl Shell {
             } = &event
                 && let Some(draft) = self.inflight_drafts.remove(id)
             {
-                self.send_inflight_draft(&session.session, draft);
+                self.send_inflight_draft(session, draft);
             }
             if let PortEvent::Command {
                 result: Ok(crate::agent::PortOutcome::ProjectLayoutLoaded { root, json }),
@@ -3197,12 +3360,16 @@ impl Shell {
             }
             self.settings.on_port_event(&event);
             self.crash_notice.on_port_event(&event);
+            self.pc.on_port_event(&event);
             self.planner.on_port_event(&event);
             self.artifacts.on_port_event(&event);
             self.evidence.on_port_event(&event);
             self.seo.on_port_event(&event);
             self.automations.on_port_event(&event);
+            let selected = self.state.selected;
+            self.on_refused_send(&event);
             self.state.apply(&event);
+            self.on_assistant_event(ctx, &event, selected);
             if matches!(
                 &event,
                 PortEvent::Command {
@@ -3217,10 +3384,13 @@ impl Shell {
                 self.enter_workspace(project);
             }
             if let PortEvent::Command {
-                id, result: Err(_), ..
+                id,
+                result: Err(message),
+                ..
             } = &event
+                && let Some(inflight) = self.inflight_drafts.remove(id)
             {
-                self.inflight_drafts.remove(id);
+                self.return_inflight_draft(inflight, message);
             }
             if let PortEvent::Command { id, result, .. } = &event
                 && self.draft.carry == Some(*id)
@@ -3333,7 +3503,7 @@ impl Shell {
         };
         let more = notices.len() - 1;
         let (title, sub) = if more == 0 {
-            (first.title(), first.sub().to_owned())
+            (first.title(), first.sub())
         } else {
             (
                 first.title(),
@@ -3362,11 +3532,35 @@ impl Shell {
             project: first.project,
             root,
             kind: first.kind,
+            workflow: first.workflow.clone(),
         });
         if !window_focused {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
                 egui::UserAttentionType::Informational,
             ));
+        }
+    }
+
+    fn on_automation_event(&mut self, ctx: &egui::Context, event: &PortEvent) {
+        let PortEvent::Daemon(event) = event else {
+            return;
+        };
+        let watching = self.app == AppKind::Automations
+            && self.route == Route::Main
+            && ctx.input(|input| input.focused);
+        if watching {
+            return;
+        }
+        if event.kind == WORKFLOW_RUN_FINISHED
+            && let Some(run) = RunFinishedEvent::from_payload(&event.payload)
+        {
+            let name = self.project_name(run.project);
+            self.notifier.on_run_ended(run, name, self.notify_prefs);
+        } else if event.kind == WORKFLOW_GATE_WAITING
+            && let Some(gate) = GateWaitingEvent::from_payload(&event.payload)
+        {
+            let name = self.project_name(gate.project);
+            self.notifier.on_run_waiting(gate, name, self.notify_prefs);
         }
     }
 
@@ -3395,7 +3589,7 @@ impl Shell {
                 forge_core::settings::NOTIFY_NEEDS_YOU => {
                     self.notify_prefs.needs_you = row.value.as_bool().unwrap_or(true);
                 }
-                _ => {}
+                key => self.assistant_pref(key, &row.value),
             }
         }
     }
@@ -3530,12 +3724,13 @@ impl Shell {
                 port.load_project_seen();
                 self.state.activity.seen_requested = true;
             }
+            let asked_for = Some(person.project);
             if connected
-                && self.state.project.is_some()
-                && self.notify_stale
                 && self.notify_read.is_none()
+                && (self.notify_stale || self.notify_read_for != asked_for)
             {
                 self.notify_read = Some(port.read("settings", serde_json::json!({}), person));
+                self.notify_read_for = asked_for;
                 self.notify_stale = false;
             }
             if matches!(
@@ -3762,6 +3957,9 @@ impl Shell {
                     path: relative_to(&open.root, path),
                     why: Some(block),
                 });
+            }
+            if let Some(port) = self.port.as_deref_mut() {
+                self.ide.tell_saved(Some(open.id), port);
             }
         }
         let parked: Vec<ProjectId> = self.workspaces.iter().map(|(id, _)| id).collect();
@@ -4065,22 +4263,8 @@ impl Shell {
     /// the first Send creates the session and sends the draft into it.
     fn draft_center(&mut self, ui: &mut Ui) {
         let c = self.theme.colors;
-        self.state.approvals.prepare(Some(SessionId(0)), "");
-        self.state.approvals.allow.draft = self.draft.allow_all;
         let max = ui.max_rect();
-        self.state.approvals.limit_to(max.height());
-        let attach_extra = crate::composer::extra_height(
-            ui,
-            &self.theme,
-            &self.draft.settings,
-            &self.state.pairs,
-            &self.draft.ui,
-            max.width(),
-        );
-        let estimate = crate::composer::place::BASE_ESTIMATE
-            + self.state.approvals.height(&self.theme)
-            + attach_extra;
-        let reserve = crate::composer::place::reserve(ui.ctx(), "draft", SessionId(0), estimate);
+        let reserve = self.draft_reserve(ui, max, None);
         let composer_height = reserve.height;
         let prompt_rect = egui::Rect::from_min_max(
             egui::pos2(max.left(), ui.cursor().top()),
@@ -4093,6 +4277,40 @@ impl Shell {
             font_regular(self.theme.text.page_title),
             c.text_muted,
         );
+        self.draft_composer(ui, max, reserve, crate::composer::Host::Chat);
+    }
+
+    fn draft_reserve(
+        &mut self,
+        ui: &Ui,
+        max: egui::Rect,
+        cards: Option<f32>,
+    ) -> crate::composer::place::Reserve {
+        self.state.approvals.prepare(Some(SessionId(0)), "");
+        self.state.approvals.allow.draft = self.draft.allow_all;
+        self.state.approvals.limit_to(max.height(), cards);
+        let attach_extra = crate::composer::extra_height(
+            ui,
+            &self.theme,
+            &self.draft.settings,
+            &self.state.pairs,
+            &self.draft.ui,
+            max.width(),
+        );
+        let estimate = crate::composer::place::BASE_ESTIMATE
+            + self.state.approvals.height(&self.theme)
+            + attach_extra;
+        crate::composer::place::reserve(ui.ctx(), "draft", SessionId(0), estimate)
+    }
+
+    fn draft_composer(
+        &mut self,
+        ui: &mut Ui,
+        max: egui::Rect,
+        reserve: crate::composer::place::Reserve,
+        host: crate::composer::Host,
+    ) {
+        let composer_height = reserve.height;
         let composer_rect = crate::composer::place::inset(
             &self.theme,
             egui::Rect::from_min_max(
@@ -4128,8 +4346,9 @@ impl Shell {
         let engines = self.state.engines.clone();
         let any_installed = self.state.any_engine_installed() || engines.is_empty();
         self.draft.ui.sending = self.draft.creating.is_some();
-        let output = show_composer(
+        let output = crate::composer::show_composer_hinted(
             &mut composer_ui,
+            host,
             &self.theme,
             &row,
             &mut self.draft.ui,
@@ -4176,6 +4395,7 @@ impl Shell {
             && let Some(settings) = output.settings
         {
             self.draft.settings = settings;
+            self.draft.chosen = true;
         }
         if output.dismiss_error {
             self.draft.ui.last_error = None;
@@ -4187,7 +4407,11 @@ impl Shell {
             && let Some(project) = &self.state.project
         {
             self.draft.ui.last_error = None;
-            self.draft.creating = Some(port.create_session(project.id));
+            if self.route == Route::Assistant {
+                self.open_assistant_session();
+            } else {
+                self.draft.creating = Some(port.create_session(project.id));
+            }
         }
     }
 
@@ -4213,22 +4437,24 @@ impl Shell {
         if draft.allow_all != crate::composer::allow::AllowAll::Ask {
             self.choose_allow(session, draft.allow_all);
         }
-        if let Some(row) = self
-            .state
-            .sessions
-            .iter_mut()
-            .find(|row| row.session.id == session)
-        {
-            row.settings = draft.settings.clone();
-        }
-        if let Some(port) = &mut self.port {
-            port.update_session(
-                session,
-                SessionPatch {
-                    title: None,
-                    settings: Some(draft.settings),
-                },
-            );
+        if draft.chosen || self.assistant.state.session() != Some(session) {
+            if let Some(row) = self
+                .state
+                .sessions
+                .iter_mut()
+                .find(|row| row.session.id == session)
+            {
+                row.settings = draft.settings.clone();
+            }
+            if let Some(port) = &mut self.port {
+                port.update_session(
+                    session,
+                    SessionPatch {
+                        title: None,
+                        settings: Some(draft.settings),
+                    },
+                );
+            }
         }
         let target = self.state.ui_for(session);
         target.draft = draft.ui.draft;
@@ -4243,6 +4469,9 @@ impl Shell {
     }
 
     fn interrupt_lead_turn(&mut self, session_id: SessionId) {
+        if self.route == Route::Assistant {
+            self.assistant.state.voice.stop_talking();
+        }
         let turn = self
             .state
             .session_ui
@@ -4464,13 +4693,20 @@ impl Shell {
             self.open_settings(Page::Pairs);
         }
         if let Some(session) = output.open_session {
-            self.state.selected = Some(session);
+            if self.route == Route::Assistant {
+                self.goto = Some(Goto::Session(session));
+            } else {
+                self.state.selected = Some(session);
+            }
         }
         if output.menu != crate::sessions::SessionMenuOutput::default() {
             self.apply_sessions_output(SessionsOutput {
                 menu: output.menu.clone(),
                 ..SessionsOutput::default()
             });
+        }
+        if self.route == Route::Assistant {
+            self.assistant_composed(session_id, &output);
         }
         if let Some(path) = output.remove_attachment
             && let Some(ui_state) = self.state.selected_ui()
@@ -4663,6 +4899,45 @@ impl Shell {
             self.draft.ui.attachments.push(path);
         }
     }
+}
+
+fn parked_draft(draft: &DraftSession, root: &Path) -> ParkedDraft {
+    ParkedDraft {
+        text: draft.ui.draft.clone(),
+        attachments: draft
+            .ui
+            .attachments
+            .iter()
+            .map(|path| root.join(path))
+            .collect(),
+        queued: Vec::new(),
+    }
+}
+
+fn draft_into(draft: &DraftSession, root: &Path, workspace: &mut ParkedWorkspace) {
+    workspace.no_session_draft = parked_draft(draft, root);
+    workspace.no_session_settings = Some(draft.settings.clone());
+}
+
+fn assistant_draft_into(draft: &DraftSession, root: &Path, workspace: &mut ParkedWorkspace) {
+    workspace.assistant_draft = parked_draft(draft, root);
+    workspace.assistant_settings = draft.chosen.then(|| draft.settings.clone());
+}
+
+fn restore_draft(draft: &mut DraftSession, parked: &ParkedDraft) -> bool {
+    let empty = draft.ui.draft.is_empty() && draft.ui.attachments.is_empty();
+    if empty {
+        draft.ui.draft.clone_from(&parked.text);
+        draft.ui.attachments.clone_from(&parked.attachments);
+    }
+    empty
+}
+
+fn put_before(text: &mut String, first: &str) {
+    if !text.is_empty() && !first.is_empty() {
+        text.insert(0, '\n');
+    }
+    text.insert_str(0, first);
 }
 
 fn theme_text(shell: &Shell, size: f32) -> f32 {

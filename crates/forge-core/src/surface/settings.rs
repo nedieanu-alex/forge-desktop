@@ -14,13 +14,14 @@ use crate::ipc::{Reply, Request};
 use crate::ipc_settings::{SettingSet, SettingsCall, SettingsError, SettingsLayer, SettingsReply};
 use crate::settings::{
     AGENTS_APPEARANCE, APPEARANCE_FOLLOW_SYSTEM, APPEARANCE_ICONS, APPEARANCE_THEME,
-    APPEARANCE_THEME_LIGHT, AUTOMATIONS_WEBHOOK, AUTOMATIONS_WEBHOOK_PORT, COMPACT_AT, CRASH_KEEP,
-    DEV_COMMAND, EDITOR_AGENT_MARKS, EDITOR_FONT_SIZE, EVIDENCE_TOOL_ADB, EVIDENCE_TOOL_APKTOOL,
+    APPEARANCE_THEME_LIGHT, ASSISTANT_VOICE, ASSISTANT_VOICE_NAME, ASSISTANT_VOICE_RATE,
+    AUTOMATIONS_WEBHOOK, AUTOMATIONS_WEBHOOK_PORT, COMPACT_AT, CRASH_KEEP, DEV_COMMAND,
+    EDITOR_AGENT_MARKS, EDITOR_FONT_SIZE, EVIDENCE_TOOL_ADB, EVIDENCE_TOOL_APKTOOL,
     EVIDENCE_TOOL_GHIDRA, EVIDENCE_TOOL_JADX, EVIDENCE_TOOL_JDK, EVIDENCE_TOOL_NODE, INDEX_BACKEND,
     LOG_LEVEL, MCP_AGENT_ADD, NOTIFY_FINISHED, NOTIFY_NEEDS_YOU, PACKS_ON, PAIR_DEFAULT,
-    PATHS_WORK_DIR, PLUGINS_DIR, SEO_CRAWL_MAX_PAGES, SEO_CRAWL_RATE, SKILLS_OFF, START_AT_SIGN_IN,
-    SettingKind, TOOLS_DIR, UI_DENSITY, UI_FONT_SIZE, UI_OPEN_IN, UI_REDUCE_MOTION,
-    UPDATES_AUTO_CHECK, VERIFY_COMMANDS, WORKSPACE_GRANT, WORKSPACE_GRANT_LEADS,
+    PATHS_WORK_DIR, PC_CONTROL, PLUGINS_DIR, SEO_CRAWL_MAX_PAGES, SEO_CRAWL_RATE, SKILLS_OFF,
+    START_AT_SIGN_IN, SettingKind, TOOLS_DIR, UI_DENSITY, UI_FONT_SIZE, UI_OPEN_IN,
+    UI_REDUCE_MOTION, UPDATES_AUTO_CHECK, VERIFY_COMMANDS, WORKSPACE_GRANT, WORKSPACE_GRANT_LEADS,
     WORKSPACE_GRANT_ROLES, check_value, setting,
 };
 use crate::{Event, ProjectId};
@@ -83,6 +84,10 @@ pub const KEYS: &[&str] = &[
     INDEX_BACKEND,
     NOTIFY_FINISHED,
     NOTIFY_NEEDS_YOU,
+    ASSISTANT_VOICE,
+    ASSISTANT_VOICE_NAME,
+    ASSISTANT_VOICE_RATE,
+    PC_CONTROL,
 ];
 
 const CAP: usize = super::sessions::TEXT_CAP_BYTES;
@@ -430,12 +435,20 @@ fn page_of(key: &str) -> &'static str {
     }
     match key.split('.').next().unwrap_or_default() {
         "appearance" | "ui" if key != UI_OPEN_IN => "Appearance",
-        "workspace" | "agents" => "Permissions",
+        "workspace" | "agents" | "pc" => "Permissions",
         "mcp" => "MCP servers",
         "pair" => "Hydra pairs",
         "skills" | "packs" => "Skills",
         "paths" | "tools" => "Installed tools",
         _ => "General",
+    }
+}
+
+fn person_place(key: &str) -> String {
+    if key.starts_with("assistant.") {
+        "ask the user (the voice menu on the assistant's screen)".to_owned()
+    } else {
+        format!("ask the user (Settings › {})", page_of(key))
     }
 }
 
@@ -460,7 +473,7 @@ fn teach(err: SettingsError) -> SurfaceError {
             why,
             Vec::new(),
             None,
-            Some(format!("ask the user (Settings › {})", page_of(&key))),
+            Some(person_place(&key)),
         ),
         SettingsError::Stale { current } => (
             SurfaceErrorCode::Stale,

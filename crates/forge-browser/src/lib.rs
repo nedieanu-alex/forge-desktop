@@ -1,5 +1,6 @@
 mod actions;
 pub mod attach;
+pub mod bridge;
 pub mod capture;
 pub mod cdp;
 mod host;

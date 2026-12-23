@@ -1,10 +1,10 @@
 fn main() {
     #[cfg(windows)]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && let Err(err) = stamp_windows_resource()
     {
-        if let Err(err) = stamp_windows_resource() {
-            println!("cargo:warning=no Windows version resource: {err}");
-            std::process::exit(1);
-        }
+        println!("cargo:warning=no Windows version resource: {err}");
+        std::process::exit(1);
     }
 }
 

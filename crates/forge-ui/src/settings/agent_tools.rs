@@ -300,9 +300,9 @@ fn budget(ui: &mut Ui, theme: &crate::theme::Theme, tools: &Tools, selected: &mu
                 ui,
                 cells[2],
                 &format!(
-                    "{} · {} tools",
+                    "{} · {}",
                     kit::thousands(kind.tokens),
-                    kind.tools.len()
+                    crate::copy::plural(kind.tools.len(), "tool", "tools")
                 ),
                 font_regular(theme.text.dense),
                 c.text,

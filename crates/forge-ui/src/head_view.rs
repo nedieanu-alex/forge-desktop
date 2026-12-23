@@ -153,11 +153,8 @@ fn interrupt_width(ui: &Ui, theme: &Theme, mode: Interrupt) -> f32 {
         Interrupt::Hidden => 0.0,
         Interrupt::Icon => CONTROL_HEIGHT,
         Interrupt::Full => {
-            let text = crate::theme::text_width(
-                ui.painter(),
-                "Interrupt",
-                font_regular(theme.text.button),
-            );
+            let text =
+                crate::theme::text_width(ui.painter(), "Stop", font_regular(theme.text.button));
             theme.space.s10 * 2.0 + ICON - 1.0 + theme.space.s6 - 1.0 + text
         }
     }
@@ -365,7 +362,7 @@ fn show_header(
         );
         if plan.interrupt == Interrupt::Full {
             let text = ui.painter().layout_no_wrap(
-                "Interrupt".to_owned(),
+                "Stop".to_owned(),
                 font_regular(theme.text.button),
                 ink,
             );
@@ -378,7 +375,7 @@ fn show_header(
                 ink,
             );
         }
-        let mut mark = AgentControl::button(format!("head.stop:{hid}"), "Interrupt");
+        let mut mark = AgentControl::button(format!("head.stop:{hid}"), "Stop");
         if !running {
             mark = mark.disabled("the head is not running");
         }
@@ -422,8 +419,11 @@ fn show_header(
         let on = head.tab == tab;
         let response = control(ui, rect, format!("head-tab-{id}-{hid}"), true);
         if on {
-            ui.painter()
-                .rect_filled(rect, CornerRadius::same(theme.radii.r7), c.selected);
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(theme.radii.r7),
+                theme.segment_fill(c.bg),
+            );
         } else if response.hovered() {
             ui.painter()
                 .rect_filled(rect, CornerRadius::same(theme.radii.r7), c.hover);

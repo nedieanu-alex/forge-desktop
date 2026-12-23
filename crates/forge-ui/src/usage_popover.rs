@@ -52,7 +52,7 @@ const COL_IN: f32 = 64.0;
 const COL_OUT: f32 = 56.0;
 const COL_SHARE: f32 = 84.0;
 const LIMIT_LABEL: f32 = 150.0;
-const LIMIT_VALUE: f32 = 36.0;
+const LIMIT_VALUE: f32 = 62.0;
 const WINDOWS: [UsageWindow; 3] = [UsageWindow::Session, UsageWindow::Today, UsageWindow::Week];
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -332,7 +332,7 @@ pub fn limit_rows(data: &UsageData) -> Vec<(String, f32)> {
         .map(|limit| {
             (
                 limit.label.clone(),
-                f32::from(limit.used_percent.min(100)) / 100.0,
+                f32::from(100 - limit.used_percent.min(100)) / 100.0,
             )
         })
         .collect()
@@ -485,20 +485,19 @@ impl UsagePopover {
     pub fn ring_fraction(&self) -> Option<f32> {
         if let Some(view) = self.limits.as_ref().filter(|_| !self.sample) {
             let now = forge_core::now_ms();
-            let top = view
+            let least = view
                 .engines
                 .iter()
                 .flat_map(|engine| &engine.windows)
                 .filter_map(|window| left_percent(window, now))
-                .map(|left| 100 - left)
-                .max();
-            if let Some(top) = top {
-                return Some(f32::from(top) / 100.0);
+                .min();
+            if let Some(least) = least {
+                return Some(f32::from(least) / 100.0);
             }
         }
         let data = self.data.as_ref()?;
         let top = data.limits.iter().map(|limit| limit.used_percent).max()?;
-        Some(f32::from(top.min(100)) / 100.0)
+        Some(f32::from(100 - top.min(100)) / 100.0)
     }
 
     pub fn next_request(&mut self, lead: Option<SessionId>, now: f64) -> Option<serde_json::Value> {
@@ -1355,7 +1354,7 @@ fn limits_block(ui: &mut Ui, theme: &Theme, limits: &[(String, f32)]) {
         painter.text(
             pos2(value_right, centre),
             Align2::RIGHT_CENTER,
-            format!("{:.0}%", fraction * 100.0),
+            format!("{:.0}% left", fraction * 100.0),
             mono(theme),
             c.text,
         );

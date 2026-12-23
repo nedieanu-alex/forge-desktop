@@ -174,6 +174,7 @@ pub struct IdeLayout {
     tabs: Tabs,
     editor_error: Option<String>,
     save_conflict: BTreeSet<PathBuf>,
+    saved: bool,
     close_confirm: Option<PathBuf>,
     project_root: Option<PathBuf>,
     gutter_bases: HashMap<PathBuf, GutterBaseRequest>,
@@ -366,6 +367,7 @@ impl IdeLayout {
             tabs: Tabs::new(),
             editor_error: None,
             save_conflict: BTreeSet::new(),
+            saved: false,
             close_confirm: None,
             project_root: None,
             gutter_bases: HashMap::new(),
@@ -849,6 +851,7 @@ impl IdeLayout {
                 self.scm
                     .sync_project(terminal_project.map(|(id, _)| id), port);
                 self.scm.poll(port);
+                self.tell_saved(state.project.as_ref().map(|project| project.id), port);
                 let person = forge_core::ipc::PersonTarget {
                     project: state.project.as_ref().map(|project| project.id),
                     session: None,
@@ -1433,9 +1436,22 @@ impl IdeLayout {
             }
         }
         if saved {
-            self.scm.request_refresh();
+            self.note_saved();
         }
         blocked
+    }
+
+    fn note_saved(&mut self) {
+        self.saved = true;
+        self.scm.request_refresh();
+    }
+
+    pub fn tell_saved(&mut self, project: Option<ProjectId>, port: &mut dyn AgentPort) {
+        if let Some(project) = project
+            && std::mem::take(&mut self.saved)
+        {
+            port.files_saved(project);
+        }
     }
 
     fn save_active_editor(&mut self) {
@@ -1451,7 +1467,7 @@ impl IdeLayout {
             }
             Ok(SaveOutcome::Saved) => {
                 self.save_conflict.remove(&path);
-                self.scm.request_refresh();
+                self.note_saved();
             }
             Ok(SaveOutcome::Unchanged) => {
                 self.save_conflict.remove(&path);
@@ -1764,7 +1780,7 @@ impl IdeLayout {
                         self.save_conflict.remove(&path);
                     }
                     if outcome == SaveOutcome::Saved {
-                        self.scm.request_refresh();
+                        self.note_saved();
                     }
                 }
                 SaveOutcome::ReadOnly => {

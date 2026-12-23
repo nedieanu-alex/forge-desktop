@@ -16,6 +16,8 @@ use crate::cdp::{CdpLink, CdpSession};
 use crate::redact::Redactor;
 use crate::snapshot::{CompactSnapshot, SnapshotTarget, compact_ax_tree};
 
+const RELEASE_WAIT: Duration = Duration::from_secs(1);
+
 pub(crate) async fn send(
     cdp: &dyn CdpLink,
     session: &CdpSession,
@@ -191,10 +193,46 @@ async fn mouse_event(
     Ok(())
 }
 
+pub(crate) type HeldAt = std::sync::Mutex<Option<(f64, f64)>>;
+
+fn set_held(held: &HeldAt, point: Option<(f64, f64)>) -> Option<(f64, f64)> {
+    let mut held = held
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    std::mem::replace(&mut *held, point)
+}
+
+pub(crate) async fn release_held(
+    cdp: &dyn CdpLink,
+    session: &CdpSession,
+    held: &HeldAt,
+    touch: bool,
+) {
+    let Some(point) = set_held(held, None) else {
+        return;
+    };
+    let release = mouse_event(
+        cdp,
+        session,
+        "mouseReleased",
+        point,
+        Some(MouseButton::Left),
+        1,
+        touch,
+    );
+    if !matches!(
+        tokio::time::timeout(RELEASE_WAIT, release).await,
+        Ok(Ok(()))
+    ) {
+        tracing::warn!("the mouse button of a stopped click could not be released");
+    }
+}
+
 pub(crate) async fn click_target(
     cdp: &dyn CdpLink,
     session: &CdpSession,
     target: &SnapshotTarget,
+    held: &HeldAt,
     touch: bool,
     quiet: Duration,
 ) -> Result<(), BrowserError> {
@@ -217,6 +255,7 @@ pub(crate) async fn click_target(
     .await?;
     let (x, y) = quad_center(&quads);
     mouse_event(cdp, session, "mouseMoved", (x, y), None, 0, touch).await?;
+    set_held(held, Some((x, y)));
     mouse_event(
         cdp,
         session,
@@ -237,20 +276,23 @@ pub(crate) async fn click_target(
         touch,
     )
     .await?;
+    set_held(held, None);
     settle(quiet).await;
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn type_target(
     cdp: &dyn CdpLink,
     session: &CdpSession,
     target: &SnapshotTarget,
+    held: &HeldAt,
     text: &str,
     submit: bool,
     touch: bool,
     quiet: Duration,
 ) -> Result<(), BrowserError> {
-    click_target(cdp, session, target, touch, Duration::ZERO).await?;
+    click_target(cdp, session, target, held, touch, Duration::ZERO).await?;
     send(cdp, session, "Input.insertText", json!({"text": text})).await?;
     if submit {
         press_key(cdp, session, "Enter", Duration::ZERO).await?;
@@ -573,7 +615,10 @@ pub(crate) async fn wait_for(
     quiet: Duration,
 ) -> Result<String, BrowserError> {
     settle(quiet).await;
-    let deadline = Instant::now() + Duration::from_secs(u64::from(timeout_s.min(30)));
+    let deadline = Instant::now()
+        + Duration::from_secs(u64::from(
+            timeout_s.min(forge_core::browser::WAIT_FOR_MAX_S),
+        ));
     loop {
         let page = evaluate_state(cdp, session).await?;
         if wait_matches(wait, &page, target) {

@@ -121,6 +121,10 @@ impl SurfaceError {
     }
 }
 
+pub fn other_tool(code: SurfaceErrorCode, asked: &str, is: &str, call: String) -> SurfaceError {
+    refusal(code, format!("`{asked}` is {is}"), Some(call))
+}
+
 pub fn refusal(code: SurfaceErrorCode, message: String, next: Option<String>) -> SurfaceError {
     SurfaceError {
         code,

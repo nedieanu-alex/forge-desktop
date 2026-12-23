@@ -241,7 +241,7 @@ fn waiting_card(
                 ui.spacing_mut().item_spacing.x = theme.space.s12;
                 let (dot, _) = ui.allocate_exact_size(vec2(9.0, 38.0), Sense::hover());
                 ui.painter()
-                    .circle_filled(dot.center(), theme.sizes.chip_dot, c.warn);
+                    .circle_filled(dot.center(), theme.sizes.chip_dot / 2.0, c.warn);
                 ui.allocate_ui_with_layout(
                     vec2(text_w.max(1.0), 38.0),
                     Layout::top_down(Align::LEFT),

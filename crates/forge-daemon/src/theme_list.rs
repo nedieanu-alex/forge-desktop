@@ -1,6 +1,3 @@
-//! The short list of themes Forge offers. Each one downloads from its author's own GitHub
-//! repository, at one fixed commit, and only when someone asks to install it.
-
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
@@ -57,13 +54,11 @@ pub(crate) trait ThemeSource: Send + Sync {
 
 struct Listed {
     id: &'static str,
-    /// The family name inside the theme file.
     name: &'static str,
     author: &'static str,
     licence: &'static str,
     repo: &'static str,
     commit: &'static str,
-    /// (path in the repository, SHA-256 of the file)
     files: &'static [(&'static str, &'static str)],
 }
 
@@ -200,7 +195,6 @@ const LISTED: &[Listed] = &[
     },
 ];
 
-/// The built-in list. Searching it stays on this computer.
 pub(crate) struct AuthorPages;
 
 impl ThemeSource for AuthorPages {

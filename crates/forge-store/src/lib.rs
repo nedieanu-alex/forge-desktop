@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use forge_core::acp::AgentId;
 use forge_core::agent::{SessionPatch, SessionRow, StartTurn, TurnCompletion, TurnId, TurnRow};
-use forge_core::engine::{EngineKind, ResumeToken};
+use forge_core::engine::{EngineKind, ResumeToken, TurnEnd};
 use forge_core::hydra::{HeadId, HeadPatch, HeadRecord, NewHead, NewNotice, Notice, NoticeId};
 use forge_core::ipc_activity::ActivityEnd;
 use forge_core::ipc_evidence::{
@@ -321,6 +321,15 @@ pub trait Store: Send + Sync + 'static {
     fn session_origin(&self, session: SessionId) -> Result<Option<String>, StoreError> {
         let _ = session;
         Ok(None)
+    }
+    fn sessions_started_by(
+        &self,
+        origin: &str,
+        since: UnixMs,
+        limit: u32,
+    ) -> Result<Vec<StartedSession>, StoreError> {
+        let _ = (origin, since, limit);
+        Err(unsupported())
     }
     fn put_session_origin(&self, session: SessionId, created_by: &str) -> Result<(), StoreError> {
         let _ = (session, created_by);
@@ -1342,6 +1351,15 @@ pub fn activity_end(end: &forge_core::engine::TurnEnd) -> ActivityEnd {
 }
 
 pub type SettingRow = (i64, String, String, u64);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartedSession {
+    pub session: SessionId,
+    pub project: ProjectId,
+    pub title: String,
+    pub running: bool,
+    pub last_end: Option<(TurnId, TurnEnd, UnixMs)>,
+}
 
 fn unsupported() -> StoreError {
     StoreError::InvalidData("not supported by this store".to_owned())

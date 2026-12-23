@@ -375,6 +375,7 @@ fn backend_section(ui: &mut Ui, state: &mut State, port: &mut dyn AgentPort, cx:
         kit::muted(ui, &theme, desc);
         ui.add_space(theme.space.s6);
         kit::row_line(ui, &theme);
+        ui.add_space(theme.space.s10);
         ui.horizontal(|ui| {
             ui.set_min_height(theme.sizes.button);
             kit::muted(ui, &theme, "Last benchmark");
@@ -419,12 +420,7 @@ fn ago_text(synced_ms: i64) -> String {
     if synced_ms <= 0 {
         return "—".to_owned();
     }
-    let minutes = (forge_core::now_ms() - synced_ms).max(0) / 60_000;
-    match minutes {
-        0 => "just now".to_owned(),
-        1..=59 => format!("{minutes}m ago"),
-        _ => format!("{}h ago", minutes / 60),
-    }
+    crate::usage_popover::ago_text(synced_ms, forge_core::now_ms())
 }
 
 fn project_facts(view: &IndexView, project: ProjectId) -> Vec<(&'static str, String)> {
@@ -506,6 +502,7 @@ fn project_section(ui: &mut Ui, state: &mut State, port: &mut dyn AgentPort, cx:
         }
         ui.add_space(theme.space.s6);
         kit::row_line(ui, &theme);
+        ui.add_space(theme.space.s10);
         ui.horizontal(|ui| {
             ui.set_min_height(theme.sizes.button);
             kit::note(ui, &theme, "Kept in .forge\\index\\, ignored by git.");

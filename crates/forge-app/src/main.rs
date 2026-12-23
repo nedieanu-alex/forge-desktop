@@ -16,6 +16,8 @@ mod gpu_start;
 mod index_cli;
 mod link_stop;
 mod logging;
+#[cfg(target_os = "macos")]
+mod mac_pages;
 mod mcp_proxy;
 mod mcp_serve;
 mod perf;
@@ -169,12 +171,18 @@ impl ForgeApp {
 }
 
 impl ForgeApp {
-    fn sync_webviews(&mut self, ui: &egui::Ui, frame: &eframe::Frame) {
+    fn open_webviews(&mut self, frame: &eframe::Frame) {
         let Some(views) = &self.views else {
             return;
         };
         for (tab, message) in self.webviews.apply(frame, views.take()) {
             views.report_failure(tab, message);
+        }
+    }
+
+    fn sync_webviews(&mut self, ui: &egui::Ui) {
+        if self.views.is_none() {
+            return;
         }
         let ctx = ui.ctx();
         let page = self.shell.browser_native_page();
@@ -253,6 +261,10 @@ impl eframe::App for ForgeApp {
         }
     }
 
+    fn logic(&mut self, _ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.open_webviews(frame);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         frame.set_traffic_lights_position(ui.ctx(), egui::Rangef::new(0.0, 40.0), 9.0);
         if self.frames == 0 {
@@ -281,7 +293,7 @@ impl eframe::App for ForgeApp {
                 .send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.shell.show(ui);
-        self.sync_webviews(ui, frame);
+        self.sync_webviews(ui);
         self.sync_canvas_view(ui, frame);
         // Native pickers never run on the UI thread: kicks and results go through channels.
         let requests = [
@@ -611,6 +623,11 @@ fn main() -> ExitCode {
 const OFF_SCREEN: [f32; 2] = [-20_000.0, -20_000.0];
 
 fn viewport_builder(screenshot_run: bool) -> egui::ViewportBuilder {
+    let smallest = if screenshot_run {
+        [640.0, 480.0]
+    } else {
+        [960.0, 600.0]
+    };
     let viewport = egui::ViewportBuilder::default()
         .with_title("Forge")
         // Windows is fully frameless. macOS keeps a hidden native title bar so its traffic
@@ -618,7 +635,7 @@ fn viewport_builder(screenshot_run: bool) -> egui::ViewportBuilder {
         .with_decorations(cfg!(target_os = "macos"))
         .with_visible(!screenshot_run)
         .with_inner_size([1440.0, 900.0])
-        .with_min_inner_size([960.0, 600.0]);
+        .with_min_inner_size(smallest);
     let viewport = if screenshot_run {
         viewport
             .with_position(OFF_SCREEN)
@@ -722,6 +739,7 @@ fn run() -> anyhow::Result<ExitCode> {
         "opening the window"
     );
     let exit_data = data.clone();
+    let voice_data = data.clone();
     let background = cli.background;
     let data_flag = cli.data_dir.is_some();
     let mut screenshot = screenshot;
@@ -794,6 +812,17 @@ fn run() -> anyhow::Result<ExitCode> {
                 link.set_repaint_context(cc.egui_ctx.clone());
                 views = Some(link.view_channel());
                 shell.set_browser_port(Box::new(link));
+            }
+            if !screenshot_run
+                && let Some(folder) = voice_data.as_ref().and_then(|data| data.tmp_dir().ok())
+            {
+                let window = cc.egui_ctx.clone();
+                shell.set_speaker_maker(Box::new(move || {
+                    forge_voice::system(
+                        folder,
+                        std::sync::Arc::new(move || window.request_repaint()),
+                    )
+                }));
             }
             tracing::info!(ms = started.elapsed().as_millis() as u64, "shell created");
             if let Some(gallery) = &gallery {

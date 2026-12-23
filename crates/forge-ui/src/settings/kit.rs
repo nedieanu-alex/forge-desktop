@@ -450,7 +450,8 @@ impl<'a> Seg<'a> {
             let state = off.is_none().then(|| interaction(&response));
             let round = CornerRadius::same(theme.radii.r7);
             if on || matches!(state, Some(Interaction::Pressed)) {
-                ui.painter().rect_filled(cell, round, c.selected);
+                ui.painter()
+                    .rect_filled(cell, round, theme.segment_fill(track));
             } else if matches!(state, Some(Interaction::Hovered)) {
                 ui.painter().rect_filled(cell, round, c.hover);
             }
@@ -1298,6 +1299,16 @@ pub fn interaction(response: &Response) -> Interaction {
         Interaction::Hovered
     } else {
         Interaction::Rest
+    }
+}
+
+pub fn radio(painter: &egui::Painter, theme: &Theme, center: egui::Pos2, on: bool) {
+    let c = theme.colors;
+    let ink = if on { c.accent } else { c.text_disabled };
+    let radius = theme.sizes.radio / 2.0 - 0.75;
+    painter.circle_stroke(center, radius, Stroke::new(1.5, ink));
+    if on {
+        painter.circle_filled(center, theme.sizes.radio_dot / 2.0, ink);
     }
 }
 

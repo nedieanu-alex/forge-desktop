@@ -282,7 +282,7 @@ pub fn badge_label(control: Control) -> &'static str {
 pub fn pill_text(pane: &BrowserPane, tab: &BrowserTabView) -> String {
     match tab.control {
         Control::Agent => current_agent_step(&pane.view.steps, tab.id)
-            .map(|step| step.what.clone())
+            .map(|step| format!("{} {}", step.tool, step.what))
             .unwrap_or_else(|| control_label(Control::Agent).to_owned()),
         control => control_detail(control).to_owned(),
     }

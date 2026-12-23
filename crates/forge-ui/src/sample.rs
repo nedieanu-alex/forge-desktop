@@ -488,6 +488,51 @@ pub fn sample_approvals() -> Vec<forge_core::surface::approval::ApprovalView> {
     ]
 }
 
+pub fn sample_pc_use(session: SessionId) -> forge_core::ipc_pc::PcLease {
+    forge_core::ipc_pc::PcLease {
+        app: "Notepad".to_owned(),
+        exe: r"C:\Program Files\WindowsApps\Microsoft.WindowsNotepad\Notepad.exe".to_owned(),
+        goal: "Write the release notes into the open file".to_owned(),
+        session,
+        ends_ms: forge_core::now_ms() + 12 * 60_000 - 5_000,
+    }
+}
+
+pub fn sample_pc_approval() -> forge_core::surface::approval::ApprovalView {
+    use forge_core::surface::approval::card_lines;
+    let mut lines = card_lines("app", "Notepad (pid 14210)");
+    lines.extend(card_lines("program", "Notepad.exe"));
+    lines.extend(card_lines(
+        "in",
+        r"C:\Program Files\WindowsApps\Microsoft.WindowsNotepad_11.2510.14.0_x64__8wekyb3d8bbwe\Notepad",
+    ));
+    for line in [
+        "every window of this program, new ones too",
+        "it can read what the app shows, press its buttons, type in its fields and replace text",
+        "what it reads goes to this chat's AI service",
+        "it stops when this answer ends, after 10 min at most, when you work in the app, or when you press Stop",
+    ] {
+        lines.push(line.to_owned());
+    }
+    lines.extend(forge_core::surface::pc::goal_lines(
+        "Write the release notes for 0.2.0 into the file you have open and leave the rest of the text as it is",
+    ));
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let mut card = sample_approval(
+        9,
+        1,
+        None,
+        forge_core::surface::Class::External,
+        "Use Notepad on this PC for up to 10 min",
+        &lines,
+        None,
+    );
+    card.action = forge_core::surface::pc::PC_USE.to_owned();
+    card.asker.title = "Blog pagination".to_owned();
+    card.who = card.asker.label();
+    card
+}
+
 pub fn sample_long_pair_approval() -> forge_core::surface::approval::ApprovalView {
     use forge_core::surface::Class;
     use forge_core::surface::approval::{ApprovalId, ApprovalView, Asker, Intent};

@@ -583,7 +583,7 @@ fn render_state(
     })
 }
 
-fn thousands(n: usize) -> String {
+pub(crate) fn thousands(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
@@ -691,7 +691,7 @@ fn render_run(reply: Reply, input: &Value, _ctx: &RenderCtx) -> Result<ActOutcom
         .unwrap_or_else(|| "the project folder".to_owned());
     Ok(ActOutcome {
         text: format!(
-            "terminal #{id} running \"{command}\" in {place}, where the user can see it\nwhen it ends: forge_wait([\"{TERMINAL_EXITED}\"], 55) then forge_read(\"{TERMINAL_OUTPUT}\", {{\"terminal\": {id}, \"grep\": \"error\"}})"
+            "terminal #{id} running \"{command}\" in {place}, where the user can see it\nwhen it ends: forge_wait([\"{TERMINAL_EXITED}\"]) then forge_read(\"{TERMINAL_OUTPUT}\", {{\"terminal\": {id}, \"grep\": \"error\"}})"
         ),
         data: json!({"terminal": id, "kind": kind_name(terminal.kind)}),
         undo: None,

@@ -16,6 +16,7 @@ use super::kit::{self, Btn, Switch, TextBox, Tone};
 use super::{Cx, Page};
 use crate::agent::port::decode_view;
 use crate::agent::{AgentPort, PortCommandId, PortOutcome};
+use crate::copy::plural;
 use crate::drive::mark::scroll_bars;
 use crate::shell::{Toast, ToastTone};
 use crate::theme::{Theme, font_regular, font_semibold};
@@ -360,10 +361,6 @@ fn status_of(view: &UpdatesView, checking: bool) -> Status {
         }
     };
     Status { tint, text, when }
-}
-
-fn plural(count: usize, one: &str, many: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { many })
 }
 
 fn row(key: &'static str, name: &'static str, tint: Tint, text: String) -> CheckRow {
@@ -818,6 +815,7 @@ fn check_section(ui: &mut Ui, theme: &Theme, state: &State, todo: &mut Todo) {
             });
         });
         kit::row_line(ui, theme);
+        ui.add_space(theme.space.s10);
         ui.horizontal(|ui| {
             ui.set_min_height(theme.sizes.button);
             match &state.updates {

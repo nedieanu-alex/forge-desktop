@@ -4,7 +4,8 @@
 
 use base64::Engine;
 use forge_core::browser::{
-    Assertion, BrowserCall, BrowserReply, DevicePreset, ElementState, HttpUrl, Key, Ref, WaitTarget,
+    Assertion, BrowserCall, BrowserReply, DevicePreset, ElementState, HttpUrl, Key, Ref,
+    WAIT_FOR_MAX_S, WaitTarget,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -62,7 +63,7 @@ pub fn browser_tool_schema(name: &str) -> Option<Value> {
                 "text": {"type":"string","description":"Text for url_contains, title_contains or text_visible."},
                 "target": {"type":"string","description":"Snapshot reference for element."},
                 "state": {"type":"string","enum":["exists","visible","enabled","hidden"],"description":"Required element state."},
-                "timeout_s": {"type":"integer","minimum":1,"maximum":255,"description":"Maximum seconds to wait."}
+                "timeout_s": {"type":"integer","minimum":1,"maximum":WAIT_FOR_MAX_S,"description":"Maximum seconds to wait."}
             }))
         }),
         "browser_assert" => json!({
@@ -158,6 +159,11 @@ pub fn browser_call_from_tool(name: &str, arguments: Value) -> Result<BrowserCal
         }
         "browser_wait_for" => {
             let args: WaitArgs = parse_args(arguments)?;
+            if args.timeout_s.is_some_and(|s| s > WAIT_FOR_MAX_S) {
+                return Err(ToolError::new(format!(
+                    "timeout_s is at most {WAIT_FOR_MAX_S}; call browser_wait_for again to wait longer"
+                )));
+            }
             Ok(BrowserCall::WaitFor {
                 what: wait_target(args.kind, args.text, args.target, args.state)?,
                 timeout_s: args.timeout_s.unwrap_or(10),

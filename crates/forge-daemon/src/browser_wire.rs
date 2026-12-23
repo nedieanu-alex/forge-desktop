@@ -235,9 +235,7 @@ impl BrowserServices {
         })?;
         let access = scope.browser_access();
         if access == BrowserAccess::None {
-            return Err(BrowserError::Refused(
-                "browser access does not permit this call".into(),
-            ));
+            return Err(BrowserError::Refused(access.refusal().into()));
         }
         let session = caps.index_lead(cap).ok_or_else(|| {
             BrowserError::Refused("unknown or expired browser MCP capability".into())

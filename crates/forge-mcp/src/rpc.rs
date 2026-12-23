@@ -1,5 +1,8 @@
 //! A minimal newline-delimited JSON-RPC 2.0 server for the MCP methods Forge needs.
 
+use std::pin::Pin;
+use std::task::Poll;
+
 use forge_core::hydra::HeadCall;
 use forge_core::index::{IndexError, IndexReply};
 use serde_json::{Value, json};
@@ -49,27 +52,81 @@ where
 {
     let (read, mut write) = tokio::io::split(io);
     let mut lines = BufReader::new(read);
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let read = lines.read_line(&mut line).await?;
-        if read == 0 {
-            write.flush().await?;
-            return Ok(());
+    let mut line = Vec::new();
+    let mut running = Vec::new();
+    let mut open = true;
+    while open || !running.is_empty() {
+        tokio::select! {
+            biased;
+            answer = next_answer(&mut running) => {
+                if let Some(response) = answer {
+                    write_response(&mut write, &response).await?;
+                }
+                continue;
+            }
+            read = lines.read_until(b'\n', &mut line), if open => {
+                read?;
+            }
         }
-        if line.len() > MAX_FRAME_BYTES {
+        open = line.ends_with(b"\n");
+        let frame = std::mem::take(&mut line);
+        if frame.len() > MAX_FRAME_BYTES {
             let response = error_response(Value::Null, INVALID_REQUEST, "frame too large");
             write_response(&mut write, &response).await?;
             continue;
         }
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if trimmed.trim().is_empty() {
+        if frame.trim_ascii().is_empty() {
             continue;
         }
-        if let Some(response) = handle_frame(trimmed, &backend, config).await {
-            write_response(&mut write, &response).await?;
+        match serde_json::from_slice::<Value>(&frame) {
+            Ok(value) => {
+                if let Some(id) = cancelled(&value) {
+                    for call in running.iter_mut().filter(|call| call.id == *id) {
+                        call.cancelled = true;
+                    }
+                }
+                running.push(Running {
+                    id: value.get("id").cloned().unwrap_or(Value::Null),
+                    cancelled: false,
+                    work: Box::pin(handle_frame(value, &backend, config)),
+                });
+            }
+            Err(err) => {
+                let response =
+                    error_response(Value::Null, PARSE_ERROR, &format!("parse error: {err}"));
+                write_response(&mut write, &response).await?;
+            }
         }
     }
+    write.flush().await?;
+    Ok(())
+}
+
+struct Running<F> {
+    id: Value,
+    cancelled: bool,
+    work: Pin<Box<F>>,
+}
+
+async fn next_answer<F>(running: &mut Vec<Running<F>>) -> Option<Value>
+where
+    F: Future<Output = Option<Value>>,
+{
+    std::future::poll_fn(|cx| {
+        for at in 0..running.len() {
+            if let Poll::Ready(answer) = running[at].work.as_mut().poll(cx) {
+                let call = running.remove(at);
+                return Poll::Ready(answer.filter(|_| !call.cancelled));
+            }
+        }
+        Poll::Pending
+    })
+    .await
+}
+
+fn cancelled(frame: &Value) -> Option<&Value> {
+    (frame.get("method")? == "notifications/cancelled").then_some(())?;
+    frame.get("params")?.get("requestId")
 }
 
 async fn write_response<W: AsyncWrite + Unpin>(
@@ -84,20 +141,10 @@ async fn write_response<W: AsyncWrite + Unpin>(
 }
 
 async fn handle_frame<B: ToolBackend>(
-    frame: &str,
+    value: Value,
     backend: &B,
     config: ServerConfig,
 ) -> Option<Value> {
-    let value = match serde_json::from_str::<Value>(frame) {
-        Ok(value) => value,
-        Err(err) => {
-            return Some(error_response(
-                Value::Null,
-                PARSE_ERROR,
-                &format!("parse error: {err}"),
-            ));
-        }
-    };
     let object = value.as_object();
     let id_present = object.is_some_and(|object| object.contains_key("id"));
     let id = object
@@ -208,8 +255,9 @@ async fn tool_call_result<B: ToolBackend>(
             Ok(call) => call,
             Err(err) => return Ok(tool_error(err.message())),
         };
-        if !backend.scope().browser_access().allows(&call) {
-            return Ok(tool_error("browser access does not permit this call"));
+        let access = backend.scope().browser_access();
+        if !access.allows(&call) {
+            return Ok(tool_error(access.refusal()));
         }
         return Ok(match backend.browser(call).await {
             Ok(Ok(reply)) => match crate::browser_reply_value(&reply) {

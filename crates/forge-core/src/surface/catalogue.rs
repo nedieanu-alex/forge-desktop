@@ -1,15 +1,16 @@
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::error::{SurfaceError, SurfaceErrorCode};
+use super::error::{SurfaceError, SurfaceErrorCode, other_tool};
 use super::schema::{Prop, Schema, SchemaViolation, Ty};
 use super::spec::{ActionSpec, Class, EventSpec, ReadOutcome, RenderCtx, ResourceSpec};
 use super::{
-    approval, artifacts, bench, browser, compact, editor, engines, evidence, goal, grants, handoff,
-    heads, health, index, info, ledger, library, mcp, planner, plugins, projects, question, remote,
-    repo, retry, seo, sessions, settings, terminal, themes, vault, verify, view, workflows,
+    approval, artifacts, assistant, bench, browser, compact, editor, engines, evidence, goal,
+    grants, handoff, heads, health, index, info, ledger, library, mcp, pc, planner, plugins,
+    projects, question, remote, repo, retry, seo, sessions, settings, terminal, themes, vault,
+    verify, view, workflows,
 };
 use crate::{ProjectId, UnixMs};
 
@@ -167,6 +168,7 @@ static CATALOGUE: LazyLock<Catalogue> = LazyLock::new(|| Catalogue {
         &workflows::ACTIONS,
         &remote::ACTIONS,
         &health::ACTIONS,
+        &pc::ACTIONS,
         &bench::ACTIONS,
     ]
     .into_iter()
@@ -175,6 +177,7 @@ static CATALOGUE: LazyLock<Catalogue> = LazyLock::new(|| Catalogue {
     resources: [
         &projects::RESOURCES[..],
         &sessions::RESOURCES,
+        &assistant::RESOURCES,
         &engines::RESOURCES,
         &heads::RESOURCES,
         &repo::RESOURCES,
@@ -206,6 +209,7 @@ static CATALOGUE: LazyLock<Catalogue> = LazyLock::new(|| Catalogue {
         &workflows::RESOURCES,
         &remote::RESOURCES,
         &health::RESOURCES,
+        &pc::RESOURCES,
         &bench::RESOURCES,
     ]
     .into_iter()
@@ -245,6 +249,7 @@ static CATALOGUE: LazyLock<Catalogue> = LazyLock::new(|| Catalogue {
         &workflows::EVENTS,
         &remote::EVENTS,
         &health::EVENTS,
+        &pc::EVENTS,
         &bench::EVENTS,
     ]
     .into_iter()
@@ -263,6 +268,9 @@ impl Catalogue {
             .copied()
             .find(|a| a.id == id)
             .ok_or_else(|| {
+                if let Some(err) = self.elsewhere(SurfaceErrorCode::UnknownAction, id) {
+                    return err;
+                }
                 let known: Vec<&str> = self.actions.iter().map(|a| a.id).collect();
                 SurfaceError::unknown(SurfaceErrorCode::UnknownAction, id, &known)
             })
@@ -274,6 +282,9 @@ impl Catalogue {
             .copied()
             .find(|r| r.id == id)
             .ok_or_else(|| {
+                if let Some(err) = self.elsewhere(SurfaceErrorCode::UnknownResource, id) {
+                    return err;
+                }
                 let known: Vec<&str> = self.resources.iter().map(|r| r.id).collect();
                 SurfaceError::unknown(SurfaceErrorCode::UnknownResource, id, &known)
             })
@@ -285,9 +296,24 @@ impl Catalogue {
             .copied()
             .find(|e| e.topic == topic)
             .ok_or_else(|| {
+                if let Some(err) = self.elsewhere(SurfaceErrorCode::UnknownTopic, topic) {
+                    return err;
+                }
                 let known: Vec<&str> = self.events.iter().map(|e| e.topic).collect();
                 SurfaceError::unknown(SurfaceErrorCode::UnknownTopic, topic, &known)
             })
+    }
+
+    fn elsewhere(&self, code: SurfaceErrorCode, id: &str) -> Option<SurfaceError> {
+        if let Some(spec) = self.resources.iter().find(|r| r.id == id) {
+            return Some(other_tool(code, id, "a resource", read_example(spec)));
+        }
+        if let Some(spec) = self.actions.iter().find(|a| a.id == id) {
+            return Some(other_tool(code, id, "an action", act_example(spec)));
+        }
+        let event = self.events.iter().find(|e| e.topic == id)?;
+        let call = format!("forge_wait([\"{}\"])", event.topic);
+        Some(other_tool(code, id, "an event", call))
     }
 
     pub fn find(&self, query: Option<&str>, feature: Option<&str>) -> Vec<FindLine> {
@@ -319,20 +345,20 @@ impl Catalogue {
             help: e.help,
         });
         let words = query.map(query_words).unwrap_or_default();
+        let words: Vec<Vec<&str>> = words.iter().map(|word| alternatives(word)).collect();
         let mut found: Vec<(bool, FindLine)> = resources
             .chain(actions)
             .chain(events)
             .filter(|line| feature.is_none_or(|f| line.feature == f))
             .filter_map(|line| {
                 let help = line.help.to_lowercase();
-                let named = |word: &String| {
-                    alternatives(word)
-                        .iter()
-                        .any(|word| line.id.contains(*word) || line.feature.contains(*word))
+                let named = |word: &Vec<&str>| {
+                    word.iter()
+                        .any(|word| line.id.contains(word) || line.feature.contains(word))
                 };
                 words
                     .iter()
-                    .all(|word| named(word) || alternatives(word).iter().any(|w| help.contains(*w)))
+                    .all(|word| named(word) || word.iter().any(|w| help.contains(w)))
                     .then(|| (words.iter().all(named), line))
             })
             .collect();
@@ -372,9 +398,12 @@ impl Catalogue {
     }
 }
 
-const QUERY_STOP_WORDS: [&str; 16] = [
-    "a", "an", "the", "to", "for", "me", "my", "of", "and", "i", "which", "are", "is", "what",
-    "this", "with",
+const QUERY_STOP_WORDS: &[&str] = &[
+    "a", "am", "an", "and", "another", "are", "at", "be", "before", "but", "can", "did", "do",
+    "does", "for", "from", "go", "had", "has", "have", "how", "i", "if", "in", "is", "it", "its",
+    "just", "last", "like", "me", "much", "my", "nothing", "of", "on", "or", "other", "our",
+    "please", "so", "take", "that", "the", "there", "this", "to", "up", "us", "use", "was", "we",
+    "were", "what", "when", "where", "which", "why", "will", "with", "you", "your",
 ];
 
 const QUERY_SYNONYMS: [(&str, &str); 1] = [("add", "install")];
@@ -387,15 +416,18 @@ fn alternatives(word: &str) -> Vec<&str> {
             .filter(|(said, _)| *said == word)
             .map(|(_, means)| *means),
     );
+    all.extend(super::find::ids_meant(word));
     all
 }
 
 /// Every word of a query must match an entry's id, feature or help; stop words are ignored
 /// unless the query is nothing else.
-fn query_words(query: &str) -> Vec<String> {
+pub(super) fn query_words(query: &str) -> Vec<String> {
     let all: Vec<String> = query
         .to_lowercase()
         .split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|word| !word.is_empty())
         .map(str::to_owned)
         .collect();
     let kept: Vec<String> = all
@@ -406,17 +438,70 @@ fn query_words(query: &str) -> Vec<String> {
     if kept.is_empty() { all } else { kept }
 }
 
+pub fn act_example(spec: &ActionSpec) -> String {
+    format!("forge_do(\"{}\", {})", spec.id, spec.example)
+}
+
+pub fn read_example(spec: &ResourceSpec) -> String {
+    let params = sample_params(spec);
+    if params.is_empty() {
+        format!("forge_read(\"{}\")", spec.id)
+    } else {
+        format!("forge_read(\"{}\", {})", spec.id, Value::Object(params))
+    }
+}
+
+fn sample_params(spec: &ResourceSpec) -> serde_json::Map<String, Value> {
+    let family = spec.id.split('.').next().unwrap_or(spec.id);
+    let beside: Vec<Value> = catalogue()
+        .actions
+        .iter()
+        .filter(|a| a.id.split('.').next() == Some(family))
+        .filter_map(|a| serde_json::from_str(a.example).ok())
+        .collect();
+    spec.params
+        .props
+        .iter()
+        .filter(|prop| prop.required)
+        .map(|prop| {
+            let known = beside.iter().find_map(|example| example.get(prop.name));
+            let value = known.cloned().unwrap_or_else(|| sample(prop));
+            (prop.name.to_owned(), value)
+        })
+        .collect()
+}
+
+fn sample(prop: &Prop) -> Value {
+    let text = || match prop.name {
+        "path" => "src/main.rs",
+        "node" => "src/main.rs#main",
+        "query" => "login",
+        "item" => "c-12",
+        "address" => "/",
+        _ => "text",
+    };
+    match prop.ty {
+        Ty::Str { .. } => json!(text()),
+        Ty::Enum(allowed) => json!(allowed.first().copied().unwrap_or_default()),
+        Ty::Int { min, max } => json!(1.clamp(min, max)),
+        Ty::Num { min, max } => json!(1.0_f64.clamp(min, max)),
+        Ty::Bool => json!(true),
+        Ty::StrList { .. } => json!([text()]),
+        Ty::IntList { min, max, .. } => json!([1.clamp(min, max)]),
+        Ty::ObjList { .. } => json!([{}]),
+    }
+}
+
 pub fn validate_act(spec: &ActionSpec, input: &Value) -> Result<(), SurfaceError> {
     let empty = Value::Object(serde_json::Map::new());
     let input = if input.is_null() { &empty } else { input };
     spec.input.validate(input).map_err(|violation| {
-        let example = format!("forge_do(\"{}\", {})", spec.id, spec.example);
-        SurfaceError::bad_input(spec.id, &violation, &spec.input, &example)
+        SurfaceError::bad_input(spec.id, &violation, &spec.input, &act_example(spec))
     })
 }
 
 pub fn validate_read(spec: &ResourceSpec, params: &Value) -> Result<(), SurfaceError> {
-    let example = format!("forge_read(\"{}\", {{}})", spec.id);
+    let example = read_example(spec);
     let mut own = match params {
         Value::Null => serde_json::Map::new(),
         Value::Object(map) => map.clone(),

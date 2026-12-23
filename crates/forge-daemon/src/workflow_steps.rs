@@ -12,7 +12,7 @@ use forge_auto::smoke::{NOT_CHECKED, SmokePage, judge};
 use forge_browser::service::Caller as BrowserCaller;
 use forge_core::agent::{AgentEvent, AgentMode, StartTurn, TurnId};
 use forge_core::browser::{BrowserAccess, BrowserError, HttpUrl};
-use forge_core::engine::{EngineEvent, TurnEnd};
+use forge_core::engine::{TurnAnswer, TurnEnd};
 use forge_core::ipc::{IpcError, Reply, Request};
 use forge_core::ipc_m8::{Consumer, PlannerCall, PlannerReply, VaultName};
 use forge_core::ipc_seo::{AuditFinishedEvent, AuditState, SiteId};
@@ -223,7 +223,7 @@ pub(crate) fn turn_answer(
     let topic = Topic::session(session);
     let mut after: Option<EventSeq> = None;
     let mut current = false;
-    let mut answer = String::new();
+    let mut answer = TurnAnswer::default();
     loop {
         let events = store.events_after(after, Some(&topic), EVENT_PAGE)?;
         for event in &events {
@@ -233,18 +233,15 @@ pub(crate) fn turn_answer(
                     current = false;
                     if let Ok(AgentEvent::TurnStarted { n: seen, .. }) = started {
                         if seen > n {
-                            return Ok(answer);
+                            return Ok(answer.text().to_owned());
                         }
                         current = seen == n;
                     }
                 }
                 "turn.ended" => current = false,
                 _ if current => {
-                    if let Ok(EngineEvent::TextFinal { text }) =
-                        serde_json::from_value::<EngineEvent>(event.payload.clone())
-                        && !text.trim().is_empty()
-                    {
-                        answer = text;
+                    if let Ok(engine) = serde_json::from_value(event.payload.clone()) {
+                        answer.feed(&engine);
                     }
                 }
                 _ => {}
@@ -252,7 +249,7 @@ pub(crate) fn turn_answer(
         }
         match events.last() {
             Some(event) if events.len() == EVENT_PAGE => after = Some(event.seq),
-            Some(_) | None => return Ok(answer),
+            Some(_) | None => return Ok(answer.text().to_owned()),
         }
     }
 }

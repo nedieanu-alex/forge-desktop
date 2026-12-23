@@ -4,8 +4,8 @@
 mod prompt;
 mod service;
 
-pub use prompt::{head_prefix, lead_prefix};
+pub use prompt::{LEAD_REMINDER, head_prefix, lead_prefix};
 pub use service::{
-    BoxFuture, HeadEventSink, HeadService, HeadServiceError, HeadTurnError, HeadTurnLaunch,
-    HeadTurns,
+    BoxFuture, CheckoutHook, HeadEventSink, HeadService, HeadServiceError, HeadTurnError,
+    HeadTurnLaunch, HeadTurns,
 };

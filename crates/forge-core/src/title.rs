@@ -43,7 +43,7 @@ const EDGE_PUNCT: &[char] = &[
 ];
 
 pub fn title_from_prompt(prompt: &str) -> Option<String> {
-    for sentence in sentences(prompt) {
+    for sentence in sentences(without_sender(prompt)) {
         let words = strip_filler(&sentence);
         if words.is_empty() {
             continue;
@@ -54,6 +54,25 @@ pub fn title_from_prompt(prompt: &str) -> Option<String> {
         }
     }
     None
+}
+
+const SENDERS: [&str; 3] = [
+    "[from session #",
+    "[task from session #",
+    "[hand-off from session #",
+];
+
+fn without_sender(prompt: &str) -> &str {
+    let mut rest = prompt.trim_start();
+    while let Some((id, text)) = SENDERS
+        .iter()
+        .find_map(|sender| rest.strip_prefix(sender)?.split_once(']'))
+        && !id.is_empty()
+        && id.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        rest = text.trim_start();
+    }
+    rest
 }
 
 fn sentences(prompt: &str) -> Vec<Vec<String>> {

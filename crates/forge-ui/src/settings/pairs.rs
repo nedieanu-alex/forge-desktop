@@ -627,13 +627,7 @@ fn pair_row(
     );
     let y = rect.center().y;
     let radio = pos2(rect.left() + theme.space.s14, y);
-    let ring = if selected { c.text } else { c.border_strong };
-    ui.painter()
-        .circle_stroke(radio, theme.space.s6 + 1.0, Stroke::new(1.5, ring));
-    if selected {
-        ui.painter()
-            .circle_filled(radio, theme.space.s4 - 1.0, c.text);
-    }
+    kit::radio(ui.painter(), theme, radio, selected);
     let name_x = radio.x + theme.space.s22;
     let name_w = theme.space.s22 * 7.0;
     let name = kit::elided(

@@ -1,18 +1,26 @@
 use std::sync::Mutex;
+use std::time::Duration;
 
 use forge_core::ipc::{IpcError, IpcErrorCode, Reply};
-use forge_core::ipc_view::{NO_WINDOW, ViewCall, ViewReply, ViewState};
+use forge_core::ipc_view::{NO_WINDOW, PanelCall, ViewCall, ViewReply, ViewState};
 use forge_core::surface::view::{CALL_EVENT_KIND, CHANGED_EVENT_KIND, changed_payload};
-use forge_core::{NewEvent, Topic};
+use forge_core::{EventSeq, NewEvent, SessionId, Topic};
+use tokio::sync::Notify;
+use tokio::time::Instant;
 
 use forge_store::StoreError;
 
 use crate::hub::blocking;
 use crate::server::{Shared, store_error};
 
+const CONFIRM_WAIT: Duration = Duration::from_secs(1);
+const CALL_LIFE: Duration = Duration::from_secs(30);
+
 #[derive(Default)]
 pub(crate) struct ViewSlot {
     last: Mutex<Option<(u64, ViewState)>>,
+    asked: Mutex<Option<(u64, Instant)>>,
+    reported: Notify,
 }
 
 impl std::fmt::Debug for ViewSlot {
@@ -22,6 +30,47 @@ impl std::fmt::Debug for ViewSlot {
 }
 
 impl ViewSlot {
+    fn asked(&self, call: EventSeq) {
+        let mut asked = self
+            .asked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *asked = (*asked).max(Some((call.0, Instant::now())));
+    }
+
+    fn confirmed(&self, state: &ViewState) -> bool {
+        self.asked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_none_or(|(call, at)| state.handled >= Some(call) || at.elapsed() > CALL_LIFE)
+    }
+
+    async fn settled(&self) -> Option<ViewState> {
+        let deadline = Instant::now() + CONFIRM_WAIT;
+        loop {
+            let reported = self.reported.notified();
+            tokio::pin!(reported);
+            reported.as_mut().enable();
+            let state = self.current()?;
+            if self.confirmed(&state) {
+                return Some(state);
+            }
+            if tokio::time::timeout_at(deadline, reported).await.is_err() {
+                return Some(ViewState {
+                    unconfirmed: true,
+                    ..state
+                });
+            }
+        }
+    }
+
+    pub(crate) fn has_window(&self) -> bool {
+        self.last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+
     fn current(&self) -> Option<ViewState> {
         self.last
             .lock()
@@ -73,7 +122,11 @@ fn answer(reply: ViewReply) -> Result<Reply, IpcError> {
     Ok(Reply::View { reply })
 }
 
-async fn publish(shared: &Shared, kind: &str, payload: serde_json::Value) -> Result<(), IpcError> {
+async fn publish(
+    shared: &Shared,
+    kind: &str,
+    payload: serde_json::Value,
+) -> Result<EventSeq, IpcError> {
     shared
         .hub
         .publish(NewEvent {
@@ -82,8 +135,45 @@ async fn publish(shared: &Shared, kind: &str, payload: serde_json::Value) -> Res
             payload,
         })
         .await
-        .map(|_| ())
+        .map(|event| event.seq)
         .map_err(|err| store_error(&err))
+}
+
+async fn check_chat(shared: &Shared, session: SessionId) -> Result<(), IpcError> {
+    let found = blocking(&shared.store, move |s| {
+        let project = s.session_row(session)?.session.project;
+        Ok((project, s.head_by_session(session)?))
+    })
+    .await;
+    let (project, head) = match found {
+        Ok(found) => found,
+        Err(StoreError::NotFound(_)) => {
+            return Err(refused(
+                IpcErrorCode::NoSuchSession,
+                format!("no session #{}; read sessions for the ids", session.0),
+            ));
+        }
+        Err(err) => return Err(store_error(&err)),
+    };
+    if let Some(head) = head {
+        return Err(refused(
+            IpcErrorCode::BadInput,
+            format!(
+                "session #{} is a Hydra head; use heads.focus {{\"session\": {}, \"head\": {}}}",
+                session.0, head.lead.0, head.id.0
+            ),
+        ));
+    }
+    if shared.view.current().and_then(|state| state.project) != Some(project) {
+        return Err(refused(
+            IpcErrorCode::BadInput,
+            format!(
+                "session #{} is in project #{}, which the window does not show; call project.switch first",
+                session.0, project.0
+            ),
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) async fn handle(
@@ -96,18 +186,20 @@ pub(crate) async fn handle(
             let open = state.window_open;
             let next = open.then(|| (connection, state.clone()));
             let before = shared.view.replace(next);
-            let changed = before.as_ref() != Some(&state) && (open || before.is_some());
+            shared.view.reported.notify_waiters();
+            let same = before.as_ref().is_some_and(|old| old.looks_like(&state));
+            let changed = !same && (open || before.is_some());
             if changed {
                 publish(shared, CHANGED_EVENT_KIND, changed_payload(&state)).await?;
             }
             answer(ViewReply::Asked)
         }
-        ViewCall::Read => match shared.view.current() {
+        ViewCall::Read => match shared.view.settled().await {
             Some(state) => answer(ViewReply::State(state)),
             None => Ok(unavailable()),
         },
         other => {
-            if shared.view.current().is_none() {
+            if !shared.view.has_window() {
                 return Ok(unavailable());
             }
             if let ViewCall::FocusHead {
@@ -131,9 +223,13 @@ pub(crate) async fn handle(
                     ));
                 }
             }
+            if let ViewCall::Panel(PanelCall::Chat { session }) = &other {
+                check_chat(shared, *session).await?;
+            }
             let payload = serde_json::to_value(&other)
                 .map_err(|err| refused(IpcErrorCode::Internal, err.to_string()))?;
-            publish(shared, CALL_EVENT_KIND, payload).await?;
+            let call = publish(shared, CALL_EVENT_KIND, payload).await?;
+            shared.view.asked(call);
             answer(ViewReply::Asked)
         }
     }

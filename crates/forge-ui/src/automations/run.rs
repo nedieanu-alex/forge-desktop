@@ -251,7 +251,7 @@ impl AutomationsState {
                 self.last_draft = Some(card);
                 self.toast(
                     ToastTone::Changed,
-                    "Drafting your workflow",
+                    "Drafting your automation",
                     format!(
                         "session #{} \u{b7} the draft stays off until you turn it on",
                         card.0
@@ -308,8 +308,11 @@ impl AutomationsState {
                 self.mark_list();
                 self.toast(
                     ToastTone::Changed,
-                    "Workflow deleted",
-                    format!("{slug} and {runs} runs"),
+                    "Automation deleted",
+                    format!(
+                        "{slug} and {}",
+                        crate::copy::plural(runs as usize, "run", "runs")
+                    ),
                 );
             }
             _ => {

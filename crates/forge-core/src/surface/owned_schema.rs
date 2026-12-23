@@ -1,7 +1,7 @@
 use serde_json::{Map, Value, json};
 
 use super::error::{SurfaceError, SurfaceErrorCode, nearest};
-use super::schema::{Schema, SchemaViolation, Ty, check_int, check_str, list, wrong};
+use super::schema::{Schema, SchemaViolation, Ty, check_int, check_str, int_text, list, wrong};
 
 const MAX_PROPS: usize = 32;
 const MAX_NAME_LEN: usize = 32;
@@ -170,8 +170,7 @@ impl OwnedTy {
         match self {
             OwnedTy::Str { .. } => "str".to_owned(),
             OwnedTy::Enum(allowed) => allowed.join("|"),
-            OwnedTy::Int { min, max } if *min == i64::MIN && *max == i64::MAX => "int".to_owned(),
-            OwnedTy::Int { min, max } => format!("{min}..{max}"),
+            OwnedTy::Int { min, max } => int_text(*min, *max),
             OwnedTy::Num { min, max } if min.is_infinite() && max.is_infinite() => "num".to_owned(),
             OwnedTy::Num { min, max } => format!("{min}..{max}"),
             OwnedTy::Bool => "bool".to_owned(),

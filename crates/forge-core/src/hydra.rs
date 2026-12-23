@@ -279,21 +279,21 @@ pub const ROLES: [Role; 5] = [
         label: "Reviewer",
         access: Access::ReadOnly,
         verb: "reviewing",
-        instructions: "Work only in this folder; commit early (`git add -A && git commit`); never push; never touch `.git`. Review the diff read-only. Report concrete findings in priority order; do not edit files.",
+        instructions: "Review the work the brief names against its requirements. Report findings by priority, with file:line and severity; do not edit files.",
     },
     Role {
         id: RoleId::borrowed("architect"),
         label: "Architect",
         access: Access::ReadOnly,
         verb: "planning",
-        instructions: "Work only in this folder; commit early (`git add -A && git commit`); never push; never touch `.git`. Produce a plan only. Read the code you cite and do not edit files.",
+        instructions: "Produce a plan only; your answer is the plan. Read the code you cite and do not edit files.",
     },
     Role {
         id: RoleId::borrowed("scout"),
         label: "Scout",
         access: Access::ReadOnly,
         verb: "exploring",
-        instructions: "Work only in this folder; commit early (`git add -A && git commit`); never push; never touch `.git`. Explore read-only and answer with file references. Do not edit files.",
+        instructions: "Explore read-only and answer with file references. Do not edit files.",
     },
 ];
 
@@ -702,7 +702,7 @@ pub enum HeadCall {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitHeads {
-    /// Heads to wait for; `None` means all of the lead's live heads.
+    /// Heads to wait for; `None` means all of the lead's open heads.
     pub ids: Option<Vec<HeadId>>,
     pub mode: WaitMode,
     pub budget_s: Option<u32>,
@@ -866,8 +866,16 @@ pub struct HeadSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportedHead {
+    pub id: HeadId,
+    pub phase: HeadPhase,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitResult {
     pub settled: Vec<HeadSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reported: Vec<ReportedHead>,
     pub pending: Vec<HeadId>,
     pub timed_out: bool,
     pub notices: Vec<Notice>,

@@ -33,6 +33,7 @@ pub fn protected_note(action: Option<&str>) -> &'static str {
 }
 pub const HEADER_NOTE: &str = "Nothing runs until you answer. Only you can press Allow or Deny.";
 pub const ALWAYS_ALLOW: &str = "Always allow this…";
+pub const ASKS_EVERY_TIME: &str = "Forge asks every time";
 pub const SAVE_AND_ALLOW: &str = "Save rule and allow";
 pub const RULE_NOTE: &str = "A rule covers this action only, never other projects. Change or remove it in Settings › Permissions.";
 const WAITING: &str = "waiting for the daemon's answer";
@@ -109,6 +110,8 @@ pub struct ApprovalsState {
     stack: Stack,
     cap: Option<f32>,
     columns: usize,
+    reveal: Option<ApprovalId>,
+    offset: f32,
     pub allow: crate::composer::allow::AllowBook,
 }
 
@@ -426,8 +429,12 @@ impl ApprovalsState {
         self.stack.built = Some(key);
     }
 
-    pub fn limit_to(&mut self, available: f32) {
-        self.cap = Some((available * STACK_SHARE).max(MIN_STACK_HEIGHT));
+    pub fn limit_to(&mut self, available: f32, most: Option<f32>) {
+        let share = available * STACK_SHARE;
+        self.cap = Some(
+            most.map_or(share, |most| most.min(share))
+                .max(MIN_STACK_HEIGHT),
+        );
     }
 
     pub fn height(&self, theme: &Theme) -> f32 {
@@ -436,6 +443,31 @@ impl ApprovalsState {
             Some(cap) if natural > cap => cap,
             _ => natural,
         }
+    }
+
+    fn decided_below(&self, theme: &Theme, room: f32) -> Option<&ApprovalRow> {
+        let m = Metrics::of(theme);
+        let mut top = -self.offset;
+        for entry in &self.stack.entries {
+            let row = self.rows.get(entry.row)?;
+            top += m.gap;
+            if entry.group.is_some() {
+                top += m.group + m.gap;
+            }
+            if !entry.open {
+                top += m.collapsed;
+                continue;
+            }
+            let gap = m.gap - 1.0;
+            let title = top + m.pad_y + m.chip + gap + m.title;
+            let mut buttons = top + m.card(row, self.columns) - m.pad_y;
+            if row.rule_open {
+                buttons -= gap + m.chooser(gap);
+            }
+            let hides = title < room - m.button - m.gap && buttons > room;
+            return Some(row).filter(|row| row.live() && hides);
+        }
+        None
     }
 
     fn natural_height(&self, theme: &Theme) -> f32 {
@@ -809,11 +841,7 @@ fn chooser(ui: &Ui, theme: &Theme, area: Rect, row: &ApprovalRow, project: &str)
             .attach(ui, &response);
         let size = theme.sizes.radio;
         let center = pos2(left + size / 2.0, line_rect.center().y);
-        let ring = if on { c.text } else { c.line_number };
-        painter.circle_stroke(center, size / 2.0 - 0.75, Stroke::new(1.5, ring));
-        if on {
-            painter.circle_filled(center, theme.sizes.radio_dot / 2.0, c.text);
-        }
+        crate::kit::radio(painter, theme, center, on);
         let text_x = left + size + theme.space.s6;
         line(
             painter,
@@ -869,6 +897,46 @@ fn chooser(ui: &Ui, theme: &Theme, area: Rect, row: &ApprovalRow, project: &str)
     act
 }
 
+fn decide_row(
+    ui: &Ui,
+    painter: &Painter,
+    theme: &Theme,
+    row: &ApprovalRow,
+    left: f32,
+    right_center: Pos2,
+) -> Option<Act> {
+    let height = theme.sizes.small_btn;
+    let (decision, _) = decide_buttons(ui, painter, theme, row, right_center, height, DECIDE_WIDTH);
+    let decided = decision.map(Act::Decide);
+    if row.view.action == forge_core::surface::pc::PC_USE {
+        painter.text(
+            pos2(left, right_center.y),
+            egui::Align2::LEFT_CENTER,
+            ASKS_EVERY_TIME,
+            font_regular(theme.text.meta),
+            theme.colors.text_muted,
+        );
+        return decided;
+    }
+    let always = Button {
+        agent_id: format!("approvals.rule:{}", row.view.id.0),
+        label: ALWAYS_ALLOW,
+        tone: Tone::Quiet,
+        protected: true,
+        enabled: !row.deciding,
+        min_width: 0.0,
+        selected: Some(row.rule_open),
+        height,
+    };
+    let always_right = pos2(
+        left - theme.space.s12 + always.width(painter, theme),
+        right_center.y,
+    );
+    let (always, _) = always.show(ui, painter, theme, always_right);
+    let toggled = always.clicked() && !row.deciding;
+    decided.or(toggled.then_some(Act::Chooser(row.view.id)))
+}
+
 fn open_card(
     ui: &Ui,
     theme: &Theme,
@@ -876,7 +944,11 @@ fn open_card(
     row: &ApprovalRow,
     wait: &str,
     project: &str,
-    columns: usize,
+    Fit {
+        columns,
+        pinned,
+        reveal,
+    }: Fit,
 ) -> Option<Act> {
     let c = theme.colors;
     let m = Metrics::of(theme);
@@ -1011,30 +1083,17 @@ fn open_card(
     y += gap;
     let center = pos2(right, y + m.button / 2.0);
     if row.live() {
-        let (decision, _) =
-            decide_buttons(ui, &painter, theme, row, center, m.button, DECIDE_WIDTH);
-        let always = Button {
-            agent_id: format!("approvals.rule:{}", row.view.id.0),
-            label: ALWAYS_ALLOW,
-            tone: Tone::Quiet,
-            protected: true,
-            enabled: !row.deciding,
-            min_width: 0.0,
-            selected: Some(row.rule_open),
-            height: m.button,
+        let mut act = if pinned {
+            None
+        } else {
+            decide_row(ui, &painter, theme, row, left, center)
         };
-        let always_right = pos2(
-            left - theme.space.s12 + always.width(&painter, theme),
-            center.y,
-        );
-        let (always, _) = always.show(ui, &painter, theme, always_right);
-        let mut act = decision.map(Act::Decide);
-        if always.clicked() && !row.deciding {
-            act = act.or(Some(Act::Chooser(row.view.id)));
-        }
         if row.rule_open {
             y += m.button + gap;
-            let area = Rect::from_min_size(pos2(left, y), vec2(inner, 0.0));
+            let area = Rect::from_min_size(pos2(left, y), vec2(inner, m.chooser(gap)));
+            if reveal {
+                ui.scroll_to_rect(area, Some(egui::Align::Max));
+            }
             act = act.or(chooser(ui, theme, area, row, project));
         }
         return act;
@@ -1166,6 +1225,13 @@ fn ended_row(ui: &Ui, theme: &Theme, rect: Rect, row: &ApprovalRow, wait: &str) 
     response.clicked().then_some(Act::Dismiss(row.view.id))
 }
 
+#[derive(Clone, Copy)]
+struct Fit {
+    columns: usize,
+    pinned: bool,
+    reveal: bool,
+}
+
 fn draw_entries(
     ui: &Ui,
     theme: &Theme,
@@ -1173,6 +1239,7 @@ fn draw_entries(
     left: f32,
     right: f32,
     top: f32,
+    pinned: Option<ApprovalId>,
 ) -> (Option<Act>, f32) {
     let c = theme.colors;
     let m = Metrics::of(theme);
@@ -1201,6 +1268,11 @@ fn draw_entries(
             );
             y += m.group + m.gap;
         }
+        let fit = Fit {
+            columns: state.columns,
+            pinned: pinned == Some(row.view.id),
+            reveal: state.reveal == Some(row.view.id),
+        };
         let row_height = if entry.open {
             m.card(row, state.columns)
         } else {
@@ -1215,7 +1287,7 @@ fn draw_entries(
                 row,
                 &entry.wait,
                 state.project_name(row.view.project),
-                state.columns,
+                fit,
             )
         } else {
             if row.ended() {
@@ -1305,9 +1377,14 @@ pub fn show_stack(
     y += m.header;
     let scrolls = state.natural_height(theme) - theme.space.s6 > height + 0.5;
     let act = if scrolls {
+        let pinned = state.decided_below(theme, rect.bottom() - m.pad_y - y);
+        let foot = match pinned {
+            Some(_) => m.pad_y + m.button + m.gap,
+            None => theme.space.s2,
+        };
         let view = Rect::from_min_max(
             pos2(rect.left(), y),
-            pos2(rect.right(), rect.bottom() - theme.space.s2),
+            pos2(rect.right(), rect.bottom() - foot),
         );
         let mut scroll_ui = ui.new_child(
             egui::UiBuilder::new()
@@ -1316,19 +1393,32 @@ pub fn show_stack(
         );
         crate::settings::kit::soft_fade(&mut scroll_ui, theme);
         let shown: &ApprovalsState = state;
-        egui::ScrollArea::vertical()
+        let scrolled = egui::ScrollArea::vertical()
             .id_salt("approvals-stack")
             .auto_shrink([false, false])
             .show(&mut scroll_ui, |ui| {
                 let top = ui.cursor().top();
-                let (act, end) = draw_entries(ui, theme, shown, left, right, top);
+                let id = pinned.map(|row| row.view.id);
+                let (act, end) = draw_entries(ui, theme, shown, left, right, top, id);
                 ui.allocate_space(vec2(1.0, end - top + m.pad_y));
                 act
-            })
-            .inner
+            });
+        let offset = scrolled.state.clamped_offset().y;
+        let decided = pinned.and_then(|row| {
+            let center = pos2(right, rect.bottom() - m.pad_y - m.button / 2.0);
+            decide_row(ui, &painter, theme, row, left, center)
+        });
+        let act = decided.or(scrolled.inner);
+        if state.offset != offset {
+            state.offset = offset;
+            ui.ctx().request_repaint();
+        }
+        act
     } else {
-        draw_entries(ui, theme, state, left, right, y).0
+        state.offset = 0.0;
+        draw_entries(ui, theme, state, left, right, y, None).0
     };
+    state.reveal = None;
     ui.allocate_rect(rect, Sense::hover());
     ui.add_space((theme.space.s6 - ui.spacing().item_spacing.y).max(0.0));
     match act? {
@@ -1345,6 +1435,7 @@ pub fn show_stack(
         }
         Act::Chooser(id) => {
             state.toggle_rule(id);
+            state.reveal = Some(id);
             ui.ctx().request_repaint();
             None
         }

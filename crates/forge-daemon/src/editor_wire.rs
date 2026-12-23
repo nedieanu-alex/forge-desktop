@@ -56,18 +56,18 @@ pub(crate) async fn open(
     if line.is_some_and(|n| n == 0 || i64::from(n) > MAX_LINE) {
         return Err(refused(IpcErrorCode::BadInput, "line is out of range"));
     }
-    let projects = blocking(&shared.store, |s| s.projects())
-        .await
-        .map_err(|err| refused(IpcErrorCode::Store, err.to_string()))?;
-    let root = projects
-        .into_iter()
-        .find(|p| p.id == project)
-        .map(|p| p.root)
-        .ok_or_else(|| refused(IpcErrorCode::BadInput, "no such project"))?;
+    let root = project_root(shared, project).await?;
     let check = relative.clone();
     tokio::task::spawn_blocking(move || confine(&root, &check))
         .await
         .map_err(|err| refused(IpcErrorCode::Internal, err.to_string()))??;
+    if !shared.view.has_window() {
+        return Ok(Reply::Editor {
+            reply: EditorReply::Unavailable {
+                why: forge_core::ipc_view::NO_WINDOW.to_owned(),
+            },
+        });
+    }
     let event = shared
         .hub
         .publish(NewEvent {
@@ -128,24 +128,46 @@ fn file_refusal(err: FileError) -> IpcError {
     refused(code, message)
 }
 
+async fn project_root(shared: &Shared, project: ProjectId) -> Result<PathBuf, IpcError> {
+    let projects = blocking(&shared.store, |s| s.projects())
+        .await
+        .map_err(|err| refused(IpcErrorCode::Store, err.to_string()))?;
+    projects
+        .into_iter()
+        .find(|p| p.id == project)
+        .map(|p| p.root)
+        .ok_or_else(|| refused(IpcErrorCode::BadInput, "no such project"))
+}
+
+pub(crate) async fn saved(shared: &Shared, project: ProjectId) -> Result<Reply, IpcError> {
+    let root = project_root(shared, project).await?;
+    shared
+        .heads
+        .change_checkout(&root, std::future::ready(Ok::<(), IpcError>(())))
+        .await?;
+    Ok(Reply::Editor {
+        reply: EditorReply::Noted,
+    })
+}
+
 pub(crate) async fn file(
     shared: &Shared,
     project: ProjectId,
     op: FileOp,
 ) -> Result<Reply, IpcError> {
-    let projects = blocking(&shared.store, |s| s.projects())
-        .await
-        .map_err(|err| refused(IpcErrorCode::Store, err.to_string()))?;
-    let root = projects
-        .into_iter()
-        .find(|p| p.id == project)
-        .map(|p| p.root)
-        .ok_or_else(|| refused(IpcErrorCode::BadInput, "no such project"))?;
-    let change =
+    let root = project_root(shared, project).await?;
+    let checkout = root.clone();
+    let change = async move {
         tokio::task::spawn_blocking(move || editor_files::apply(&root, &op, &move_to_trash))
             .await
             .map_err(|err| refused(IpcErrorCode::Internal, err.to_string()))?
-            .map_err(file_refusal)?;
+            .map_err(file_refusal)
+    };
+    let change = if crate::surface_wire::current_actor().is_none() {
+        shared.heads.change_checkout(&checkout, change).await?
+    } else {
+        change.await?
+    };
     let event = shared
         .hub
         .publish(NewEvent {

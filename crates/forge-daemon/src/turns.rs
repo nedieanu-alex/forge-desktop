@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use forge_core::acp::{AcpSelection, AgentId, UserAgent};
 use forge_core::agent::{
-    AgentEvent, AgentMode, SessionPatch, SessionRow, StartTurn, TurnCompletion, TurnId, TurnRow,
+    AgentEvent, AgentMode, ModelId, SessionPatch, SessionRow, StartTurn, TurnCompletion, TurnId,
+    TurnRow,
 };
 use forge_core::browser::BrowserAccess;
 use forge_core::engine::{
@@ -493,6 +494,7 @@ impl RunningState {
 struct TurnsState {
     running: HashMap<SessionId, RunningState>,
     project_turns: HashMap<ProjectId, usize>,
+    checkout_turns: HashMap<SessionId, ProjectId>,
     rewinding_projects: HashSet<ProjectId>,
     follow_ups: HashMap<SessionId, u8>,
 }
@@ -502,6 +504,7 @@ impl TurnsState {
         let Some(state) = self.running.remove(&session) else {
             return;
         };
+        self.checkout_turns.remove(&session);
         if state.counts_project()
             && let Some(count) = self.project_turns.get_mut(&state.project())
         {
@@ -531,6 +534,59 @@ pub struct LeadMcp {
     pub max_wait_s: u32,
 }
 
+pub const MAX_WAIT_S: u32 = 240;
+const SHORT_WAIT_S: u32 = 55;
+
+fn wait_cap(engine: EngineKind, configured: u32, idle_timeout_s: Option<u32>) -> u32 {
+    let cap = match engine {
+        EngineKind::Claude | EngineKind::Codex => configured.min(MAX_WAIT_S),
+        _ => configured.min(SHORT_WAIT_S),
+    };
+    idle_timeout_s.map_or(cap, |idle| cap.min(idle / 2).max(1))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Told {
+    engine: EngineKind,
+    agent: Option<AgentId>,
+    lead: Option<String>,
+    standing: Option<String>,
+    assistant: bool,
+    context: Option<u64>,
+    turns: u32,
+}
+
+const TOLD_AGAIN_AFTER: u32 = 10;
+
+impl Told {
+    fn still_there(&self, start: &StartTurn, context: Option<u64>) -> bool {
+        let compacted =
+            matches!((self.context, context), (Some(before), Some(now)) if fell(before, now));
+        let due = context.is_none() && self.turns >= TOLD_AGAIN_AFTER;
+        self.engine == start.engine && self.agent.as_ref() == start.agent() && !compacted && !due
+    }
+}
+
+fn fell(before: u64, now: u64) -> bool {
+    now < before / 2
+}
+
+struct ContextPeak {
+    peak: Option<u64>,
+    compacted: bool,
+}
+
+impl ContextPeak {
+    fn saw(&mut self, tokens: u64) {
+        self.compacted |= self.peak.is_some_and(|peak| fell(peak, tokens));
+        self.peak = self.peak.max(Some(tokens));
+    }
+}
+
+fn may_write_checkout(start: &StartTurn) -> bool {
+    start.mode == AgentMode::Build || start.engine == EngineKind::Acp
+}
+
 pub type FreshHook = Arc<dyn Fn(SessionId) + Send + Sync>;
 
 struct Inner {
@@ -545,6 +601,8 @@ struct Inner {
     caps: Arc<crate::hydra_wire::McpCaps>,
     lead_mcp: std::sync::Mutex<Option<LeadMcp>>,
     fresh_hook: std::sync::Mutex<Option<FreshHook>>,
+    checkout_hook: std::sync::Mutex<Option<forge_hydra::CheckoutHook>>,
+    told: std::sync::Mutex<HashMap<SessionId, Told>>,
     ui_access_env: std::sync::Mutex<(Option<String>, Option<PathBuf>)>,
     plan_windows: std::sync::Mutex<Vec<PlanUsage>>,
     limits_read: Mutex<()>,
@@ -582,6 +640,8 @@ impl TurnService {
                 caps: Arc::new(crate::hydra_wire::McpCaps::default()),
                 lead_mcp: std::sync::Mutex::new(None),
                 fresh_hook: std::sync::Mutex::new(None),
+                checkout_hook: std::sync::Mutex::new(None),
+                told: std::sync::Mutex::new(HashMap::new()),
                 ui_access_env: std::sync::Mutex::new((None, None)),
                 plan_windows: std::sync::Mutex::new(plan_usage),
                 limits_read: Mutex::new(()),
@@ -689,8 +749,20 @@ impl TurnService {
         self.inner.session_ended.subscribe()
     }
 
+    pub async fn session_turn(&self, session: SessionId) -> Option<TurnId> {
+        match self.inner.state.lock().await.running.get(&session) {
+            Some(RunningState::Running { turn, .. }) => Some(*turn),
+            _ => None,
+        }
+    }
+
     pub async fn session_running(&self, session: SessionId) -> bool {
         self.inner.state.lock().await.running.contains_key(&session)
+    }
+
+    pub async fn checkout_running(&self, project: ProjectId) -> bool {
+        let state = self.inner.state.lock().await;
+        state.checkout_turns.values().any(|busy| *busy == project)
     }
 
     pub fn head_caps(&self) -> Arc<crate::hydra_wire::McpCaps> {
@@ -711,6 +783,33 @@ impl TurnService {
             .fresh_hook
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(hook);
+    }
+
+    pub fn on_checkout_turn(&self, hook: forge_hydra::CheckoutHook) {
+        *self
+            .inner
+            .checkout_hook
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(hook);
+    }
+
+    async fn note_checkout_turn(&self, checkout: &Path) {
+        let hook = self
+            .inner
+            .checkout_hook
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Some(hook) = hook {
+            hook(checkout.to_path_buf()).await;
+        }
+    }
+
+    fn told(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Told>> {
+        self.inner
+            .told
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn note_fresh_conversation(&self, session: SessionId) {
@@ -911,6 +1010,7 @@ impl TurnService {
         if let Err(err) = blocking(&self.inner.store, move |s| s.delete_session(session)).await {
             return Err(self.finish_claim_error(cleanup, err).await);
         }
+        self.told().remove(&session);
         cleanup.finish().await;
         Ok(())
     }
@@ -1041,7 +1141,7 @@ impl TurnService {
             prompt =
                 format!("forge note: files were rewound to checkpoint {checkpoint}.\n\n{prompt}");
         }
-        if let Some(pair) = &pair {
+        if pair.is_some() {
             let notices = blocking(&self.inner.store, move |s| {
                 s.undelivered_notices(start.session)
             })
@@ -1056,11 +1156,13 @@ impl TurnService {
                     .join("\n");
                 prompt = format!("Hydra head notices:\n{text}\n\n{prompt}");
             }
-            if start.mode == AgentMode::Build {
-                prompt = format!("{}\n\n{prompt}", forge_hydra::lead_prefix(pair));
-            }
         }
+        let lead_text = pair
+            .as_ref()
+            .filter(|_| start.mode == AgentMode::Build)
+            .map(forge_hydra::lead_prefix);
         let is_acp = start.engine == EngineKind::Acp;
+        let in_checkout = !is_head && may_write_checkout(&start);
         let requested_effort = start
             .effort
             .as_ref()
@@ -1124,6 +1226,11 @@ impl TurnService {
                     rewind_claim: false,
                 },
             );
+            if in_checkout {
+                state
+                    .checkout_turns
+                    .insert(start.session, row.session.project);
+            }
             if follow_up > 0 {
                 state.follow_ups.insert(start.session, follow_up);
             } else {
@@ -1134,6 +1241,9 @@ impl TurnService {
             service: self.clone(),
             session: start.session,
         };
+        if in_checkout {
+            self.note_checkout_turn(&project_root).await;
+        }
         let seed = match blocking(&self.inner.store, move |s| s.take_seed(start.session)).await {
             Ok(seed) => seed,
             Err(err) => return Err(self.finish_claim_error(cleanup_claim, err).await),
@@ -1157,6 +1267,51 @@ impl TurnService {
         };
         if resume.is_none() {
             self.note_fresh_conversation(start.session);
+        }
+
+        let project_id = row.session.project;
+        let facts = {
+            let (session, engine) = (start.session, start.engine);
+            let (agent, model) = (start.agent().cloned(), policy.model.clone());
+            blocking(&self.inner.store, move |s| {
+                primer_state(
+                    s,
+                    project_id,
+                    session,
+                    engine,
+                    agent.as_ref(),
+                    model.as_ref(),
+                )
+            })
+            .await
+            .unwrap_or_else(|err| {
+                tracing::warn!(%err, "primer facts could not be read");
+                PrimerState::default()
+            })
+        };
+        let used = facts.context.map(|(used, _)| used);
+        let before = if resume.is_some() {
+            let known = self.told().get(&start.session).cloned();
+            known.filter(|told| told.still_there(&start, used))
+        } else {
+            None
+        };
+        let mut told = Told {
+            engine: start.engine,
+            agent: start.agent().cloned(),
+            lead: before.as_ref().and_then(|told| told.lead.clone()),
+            standing: before.as_ref().and_then(|told| told.standing.clone()),
+            assistant: before.as_ref().is_some_and(|told| told.assistant),
+            context: used,
+            turns: before.as_ref().map_or(0, |told| told.turns) + 1,
+        };
+        if let Some(text) = lead_text {
+            if told.lead.as_ref() == Some(&text) {
+                prompt = format!("{}\n\n{prompt}", forge_hydra::LEAD_REMINDER);
+            } else {
+                prompt = format!("{text}\n\n{prompt}");
+                told.lead = Some(text);
+            }
         }
 
         let guard = self.inner.busy.guard();
@@ -1234,7 +1389,7 @@ impl TurnService {
                 data_dir: config.data_dir,
                 cap,
                 scope,
-                max_wait_s: config.max_wait_s,
+                max_wait_s: wait_cap(start.engine, config.max_wait_s, row.settings.idle_timeout_s),
                 servers,
                 direct: None,
             });
@@ -1249,6 +1404,29 @@ impl TurnService {
                 None
             })
         };
+        let news = if mcp.is_some() {
+            let session = start.session;
+            blocking(&self.inner.store, move |s| {
+                crate::assistant_wire::news(s, project_id, session)
+            })
+            .await
+            .unwrap_or_else(|err| {
+                tracing::warn!(%err, "the assistant's work could not be read");
+                None
+            })
+        } else {
+            None
+        };
+        let prompt = match news.as_ref().and_then(|news| news.line.as_ref()) {
+            Some(line) => format!("{line}\n\n{prompt}"),
+            None => prompt,
+        };
+        let prompt = if news.is_some() && !told.assistant {
+            told.assistant = true;
+            format!("{}\n\n{prompt}", forge_core::surface::assistant::NOTE)
+        } else {
+            prompt
+        };
         let prompt = match &brief_note {
             Some(note) => format!("{note}\n\n{prompt}"),
             None => prompt,
@@ -1258,22 +1436,11 @@ impl TurnService {
             None => prompt,
         };
         let prompt = if mcp.is_some() {
-            let project_id = row.session.project;
-            let session = start.session;
-            let window = context_window(start.engine, policy.model.as_ref()).map(u64::from);
-            let facts = blocking(&self.inner.store, move |s| {
-                primer_state(s, project_id, session, window)
-            })
-            .await
-            .unwrap_or_else(|err| {
-                tracing::warn!(%err, "primer facts could not be read");
-                PrimerState::default()
-            });
             let engine_label = match policy.model.as_ref() {
                 Some(model) => format!("{} {}", engine_name.to_lowercase(), model.as_str()),
                 None => engine_name.to_lowercase(),
             };
-            let primer = forge_core::surface::primer(&forge_core::surface::PrimerFacts {
+            let primer_facts = forge_core::surface::PrimerFacts {
                 project: &facts.project,
                 project_id,
                 session: start.session,
@@ -1282,15 +1449,28 @@ impl TurnService {
                 context: facts.context.filter(|_| !fresh && !engine_switched),
                 compact_at_pct: facts.compact_at,
                 ledger: facts.ledger.as_deref(),
-            });
-            let primer = crate::library_wire::primer_skills(
+                is_head,
+                tools: false,
+            };
+            let short = forge_core::surface::primer(&primer_facts);
+            let full = crate::library_wire::primer_skills(
                 &self.inner.store,
                 mcp.as_ref().map(|attach| attach.data_dir.as_path()),
                 &project_root,
                 project_id,
-                primer,
+                forge_core::surface::primer(&forge_core::surface::PrimerFacts {
+                    tools: true,
+                    ..primer_facts
+                }),
             )
             .await;
+            let standing = full.strip_prefix(&short).map(str::to_owned);
+            let primer = if !is_acp && standing.is_some() && standing == told.standing {
+                short
+            } else {
+                full
+            };
+            told.standing = standing;
             format!(
                 "{primer}
 
@@ -1299,7 +1479,6 @@ impl TurnService {
         } else {
             prompt
         };
-        let project_id = row.session.project;
         let ask_first = blocking(&self.inner.store, move |s| {
             crate::rules_wire::auto_rule(s, project_id, start.session, now_ms())
         })
@@ -1405,6 +1584,17 @@ impl TurnService {
                 },
             );
         }
+        let news = news.filter(|news| news.line.is_some()).map(Arc::new);
+        if let Some(news) = news.clone() {
+            let session = start.session;
+            let marked = blocking(&self.inner.store, move |s| {
+                crate::assistant_wire::mark_told(s, session, &news)
+            })
+            .await;
+            if let Err(err) = marked {
+                tracing::warn!(%err, "the assistant's told work could not be kept");
+            }
+        }
         if brief_note.is_some() {
             let key = crate::planner_wire::brief_flag(start.session);
             if let Err(err) = blocking(&self.inner.store, move |s| s.kv_set(&key, "")).await {
@@ -1464,6 +1654,8 @@ impl TurnService {
             busy: guard,
             is_head,
             retry_seed,
+            told,
+            news,
         }));
         Ok(turn_id)
     }
@@ -1686,17 +1878,25 @@ impl TurnService {
 
     async fn keep_context(
         &self,
-        session: SessionId,
-        turn: TurnId,
+        row: &TurnRow,
+        running_model: Option<ModelId>,
         tokens: u64,
         window: Option<u64>,
     ) {
+        let (session, turn, engine) = (row.session, row.id, row.engine);
+        let owner =
+            crate::ledger_wire::window_owner(engine, row.agent.as_ref(), row.model.as_ref());
         let kept = blocking(&self.inner.store, move |s| {
             s.set_turn_context(turn, tokens)?;
+            let window = match window {
+                Some(window) => Some(window),
+                None if crate::ledger_wire::kept_window(s, session, &owner)?.is_some() => None,
+                None => context_window(engine, running_model.as_ref()).map(u64::from),
+            };
             match window {
                 Some(window) => s.kv_set(
                     &crate::ledger_wire::window_key(session),
-                    &window.to_string(),
+                    &format!("{window} {owner}"),
                 ),
                 None => Ok(()),
             }
@@ -1711,17 +1911,29 @@ impl TurnService {
         let session = run.row.session;
         let mut events = run.events;
         let mut coalescer = DeltaCoalescer::new();
+        let mut pc_words = crate::pc_wire::Masker::default();
         let mut terminal = None;
         let mut usage = TokenUsage::default();
+        let mut running_model = run.row.model.clone();
         let mut resume_token: Option<ResumeToken> = None;
         let acp = run.row.engine == EngineKind::Acp;
         let mut acp_cost: Option<(String, u64, Option<u64>)> = None;
+        let mut context = ContextPeak {
+            peak: run.told.context,
+            compacted: false,
+        };
 
         while let Some(mut event) = coalescer.next(&mut events).await {
             match &mut event {
                 EngineEvent::SessionStarted {
-                    resume, session_id, ..
+                    resume,
+                    session_id,
+                    model,
+                    ..
                 } => {
+                    if let Some(model) = model.as_deref().and_then(|m| ModelId::try_from(m).ok()) {
+                        running_model = Some(model);
+                    }
                     if let Some(token) = resume.clone() {
                         let turn = run.row.id;
                         let kept = token.clone();
@@ -1755,13 +1967,15 @@ impl TurnService {
                     usage = *current;
                 }
                 EngineEvent::ContextUsed { tokens, window } => {
-                    self.keep_context(session, run.row.id, *tokens, *window)
+                    context.saw(*tokens);
+                    self.keep_context(&run.row, running_model.clone(), *tokens, *window)
                         .await;
                 }
                 EngineEvent::PlanUsage { usage } => self.keep_plan_usage(usage.clone()).await,
                 EngineEvent::Exited { outcome } => terminal = Some(*outcome),
                 _ => {}
             }
+            pc_words.hide(&mut event);
             if let Err(err) = self.inner.hub.publish(event.to_new_event(session)).await {
                 tracing::warn!(%err, "turn event could not be persisted");
             }
@@ -1823,6 +2037,27 @@ impl TurnService {
             .await;
             if let Err(err) = kept {
                 tracing::warn!(%err, "seed of a failed fresh turn could not be kept");
+            }
+        }
+        if context.compacted {
+            self.told().remove(&session);
+        } else if matches!(outcome, TurnEnd::Completed { .. }) {
+            self.told().insert(session, run.told);
+        }
+        if let Some(news) = run.news
+            && !matches!(
+                outcome,
+                TurnEnd::Completed {
+                    exit_code: None | Some(0)
+                }
+            )
+        {
+            let kept = blocking(&self.inner.store, move |s| {
+                crate::assistant_wire::forget_told(s, session, &news)
+            })
+            .await;
+            if let Err(err) = kept {
+                tracing::warn!(%err, "the assistant's untold work could not be kept");
             }
         }
         let completion = forge_core::agent::TurnCompletion {
@@ -2100,7 +2335,9 @@ fn primer_state(
     store: &dyn Store,
     project: ProjectId,
     session: SessionId,
-    window: Option<u64>,
+    engine: EngineKind,
+    agent: Option<&AgentId>,
+    model: Option<&ModelId>,
 ) -> Result<PrimerState, StoreError> {
     let name = store
         .projects()?
@@ -2115,10 +2352,9 @@ fn primer_state(
         .rev()
         .filter(|(n, _)| *n >= epoch)
         .find_map(|(_, tokens)| tokens);
-    let window = store
-        .kv_get(&crate::ledger_wire::window_key(session))?
-        .and_then(|value| value.parse::<u64>().ok())
-        .or(window);
+    let owner = crate::ledger_wire::window_owner(engine, agent, model);
+    let window = crate::ledger_wire::kept_window(store, session, &owner)?
+        .or_else(|| context_window(engine, model).map(u64::from));
     let ledger = store.ledger(session)?.and_then(|(rev, doc, updated_ms)| {
         serde_json::from_str::<Ledger>(&doc).ok().map(|ledger| {
             ledger_line(&LedgerView {
@@ -2144,6 +2380,8 @@ struct TurnRun {
     busy: crate::BusyGuard,
     is_head: bool,
     retry_seed: Option<SeedRow>,
+    told: Told,
+    news: Option<Arc<crate::assistant_wire::Ended>>,
 }
 
 struct ClaimCleanup {

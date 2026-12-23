@@ -11,7 +11,7 @@ use crate::theme::{Theme, font_regular, font_semibold};
 
 pub const SLUG_HINT: &str = "file name, for example release";
 pub const SLUG_LABEL: &str = "File name";
-pub const FILE_NOTE: &str = "Saved in the project's .forge-workflows folder. A saved workflow stays off until you turn it on.";
+pub const FILE_NOTE: &str = "Saved in the project's .forge-workflows folder. A saved automation stays off until you turn it on.";
 pub const TOO_LONG: &str = "The file is longer than 64 KiB";
 const EDITOR_ROOM: f32 = 190.0;
 
@@ -59,7 +59,7 @@ pub fn body(ui: &mut Ui, state: &mut AutomationsState, theme: &Theme, todo: &mut
                         .id_salt("automations.yaml.text")
                         .max_height(room + theme.space.s16)
                         .show(ui, |ui| {
-                            TextBox::new("automations.yaml.text", "Workflow file")
+                            TextBox::new("automations.yaml.text", "Automation file")
                                 .rows(rows)
                                 .show(ui, theme, &mut state.yaml.text)
                         });

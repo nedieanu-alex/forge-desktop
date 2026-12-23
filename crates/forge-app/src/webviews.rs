@@ -26,6 +26,56 @@ pub fn physical_bounds(rect: egui::Rect, pixels_per_point: f32) -> Option<Physic
     )
 }
 
+const PARKED_SIZE: (f64, f64) = (1280.0, 800.0);
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PagePlace {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub zoom: f64,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn page_place(
+    pane: Option<(f64, f64, f64, f64)>,
+    last_size: Option<(f64, f64)>,
+    device: Option<(u32, u32)>,
+) -> PagePlace {
+    let device = device.map(|(width, height)| (f64::from(width), f64::from(height)));
+    let Some((x, y, pane_width, pane_height)) = pane else {
+        let (width, height) = device.or(last_size).unwrap_or(PARKED_SIZE);
+        return PagePlace {
+            x: -(width + 4_000.0),
+            y: 0.0,
+            width,
+            height,
+            zoom: 1.0,
+        };
+    };
+    let Some((width, height)) = device else {
+        return PagePlace {
+            x,
+            y,
+            width: pane_width,
+            height: pane_height,
+            zoom: 1.0,
+        };
+    };
+    let zoom = (pane_width / width)
+        .min(pane_height / height)
+        .clamp(0.1, 1.0);
+    PagePlace {
+        x: x + ((pane_width - width * zoom) / 2.0).max(0.0),
+        y,
+        width: width * zoom,
+        height: height * zoom,
+        zoom,
+    }
+}
+
 #[cfg(windows)]
 pub const WEBVIEW2_ARGS: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=0";
@@ -299,7 +349,14 @@ mod native {
 
     use super::{NativeView, PhysicalBounds, ViewRequest};
 
+    #[cfg(target_os = "macos")]
+    use crate::mac_pages;
+
     pub struct PageView {
+        #[cfg(target_os = "macos")]
+        page: mac_pages::OpenPage,
+        #[cfg(target_os = "macos")]
+        pane: PhysicalBounds,
         webview: wry::WebView,
     }
 
@@ -310,6 +367,27 @@ mod native {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    impl NativeView for PageView {
+        fn set_bounds(&mut self, bounds: PhysicalBounds) -> Result<(), String> {
+            self.pane = bounds;
+            self.page.set_pane(Some(bounds));
+            Ok(())
+        }
+
+        fn set_visible(&mut self, visible: bool) -> Result<(), String> {
+            self.page.set_pane(visible.then_some(self.pane));
+            Ok(())
+        }
+
+        fn focus_parent(&self) {
+            if let Err(error) = self.webview.focus_parent() {
+                tracing::debug!(target: "forge::webview", %error, "focus not returned to the window");
+            }
+        }
+    }
+
+    #[cfg(windows)]
     impl NativeView for PageView {
         fn set_bounds(&mut self, bounds: PhysicalBounds) -> Result<(), String> {
             self.webview
@@ -334,6 +412,51 @@ mod native {
     pub struct Host {
         contexts: HashMap<PathBuf, wry::WebContext>,
         started: HashSet<PathBuf>,
+        #[cfg(target_os = "macos")]
+        mac: MacLink,
+    }
+
+    #[cfg(target_os = "macos")]
+    #[derive(Default)]
+    struct MacLink {
+        bridge: Option<forge_browser::bridge::Bridge>,
+        events: forge_browser::bridge::PageEvents,
+        stores: HashMap<PathBuf, objc2::rc::Retained<objc2_web_kit::WKWebsiteDataStore>>,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl MacLink {
+        fn prepare(
+            &mut self,
+            request: &ViewRequest<'_>,
+        ) -> Result<(mac_pages::NewPage, mac_pages::Prepared), String> {
+            let mtm = mac_pages::main_thread()?;
+            let agent = matches!(request.owner, forge_core::browser::TabOwner::Agent { .. });
+            if self.bridge.is_none() {
+                self.bridge = Some(forge_browser::bridge::Bridge::start(
+                    std::sync::Arc::new(mac_pages::MacPages),
+                    self.events.clone(),
+                )?);
+            }
+            if let Some(bridge) = &self.bridge {
+                bridge.offer(request.profile)?;
+            }
+            self.stores.retain(|profile, _| profile.exists());
+            let store = agent.then(|| {
+                self.stores
+                    .entry(request.profile.to_path_buf())
+                    .or_insert_with(|| mac_pages::agent_store(mtm))
+                    .clone()
+            });
+            let page = mac_pages::NewPage {
+                id: format!("page-{}", request.tab.0),
+                profile: request.profile.to_path_buf(),
+                url: request.url.to_owned(),
+                parked: agent,
+            };
+            let prepared = mac_pages::prepare(mtm, &page, store.as_deref(), &self.events);
+            Ok((page, prepared))
+        }
     }
 
     impl Host {
@@ -363,18 +486,31 @@ mod native {
                 .entry(profile.clone())
                 .or_insert_with(|| wry::WebContext::new(Some(profile.clone())));
             let builder = wry::WebViewBuilder::new_with_web_context(context)
-                .with_url(request.url)
                 .with_bounds(wry_rect(request.bounds))
-                .with_visible(false)
                 .with_focused(false);
             #[cfg(windows)]
             let builder = {
                 use wry::WebViewBuilderExtWindows as _;
-                builder.with_additional_browser_args(super::WEBVIEW2_ARGS)
+                builder
+                    .with_url(request.url)
+                    .with_visible(false)
+                    .with_additional_browser_args(super::WEBVIEW2_ARGS)
+            };
+            #[cfg(target_os = "macos")]
+            let (page, prepared) = self.mac.prepare(&request)?;
+            #[cfg(target_os = "macos")]
+            let builder = {
+                use wry::WebViewBuilderExtMacos as _;
+                builder.with_webview_configuration(prepared.configuration.clone())
             };
             let webview = builder
                 .build_as_child(window)
                 .map_err(|err| format!("build web view: {err}"))?;
+            #[cfg(target_os = "macos")]
+            let page = {
+                use wry::WebViewExtMacOS as _;
+                mac_pages::open(page, prepared, webview.webview().into_super())?
+            };
             tracing::debug!(
                 target: "forge::browser::timing",
                 tab = request.tab.0,
@@ -389,7 +525,13 @@ mod native {
                 profile = %profile.display(),
                 "web view created as a child of the Forge window"
             );
-            Ok(PageView { webview })
+            Ok(PageView {
+                #[cfg(target_os = "macos")]
+                page,
+                #[cfg(target_os = "macos")]
+                pane: request.bounds,
+                webview,
+            })
         }
     }
 

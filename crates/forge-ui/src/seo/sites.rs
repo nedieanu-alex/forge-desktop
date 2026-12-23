@@ -146,7 +146,8 @@ fn activity_item(
     let state = off.is_none().then(|| interaction(&response));
     let round = CornerRadius::same(theme.radii.r8);
     if on {
-        ui.painter().rect_filled(rect, round, c.accent_soft);
+        ui.painter()
+            .rect_filled(rect, round, theme.accent_tint(c.panel));
     } else {
         ui.painter()
             .rect_filled(rect, round, state_fill(theme, state, Color32::TRANSPARENT));

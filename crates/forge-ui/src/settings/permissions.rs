@@ -9,7 +9,7 @@ use egui::{
 };
 use forge_core::hydra::RoleId;
 use forge_core::ipc_m8::RuleId;
-use forge_core::settings::{AGENTS_APPEARANCE, MCP_AGENT_ADD};
+use forge_core::settings::{AGENTS_APPEARANCE, MCP_AGENT_ADD, PC_CONTROL};
 use forge_core::surface::Class;
 use forge_core::surface::approval::{AUTO, EVERYTHING, RULE_CHANGED, rule_refusal};
 use forge_core::surface::catalogue;
@@ -41,6 +41,10 @@ const EXPIRY: [(&str, &str, Option<u16>); 4] = [
 ];
 const NO_RULES: &str = "No rules. External and destructive actions ask you each time.";
 const GRID_HINT: &str = "Click a cell to cycle None → Read → Write. The first row is the project's own value; role rows override it for heads in that role.";
+const PC_SWITCH: &str = "Agents may work in one other program when I ask";
+const PC_ALLOWS: &str = "Every use asks you first and ends with the answer, after 15 minutes at most. The agent reads what that program shows, presses its buttons and fills in its fields. It never moves your mouse or uses your keyboard.";
+const PC_NEVER: &str = "Never: passwords, browsers, terminals or Windows settings. A bar with Stop stays on screen while a program is in use.";
+const PC_WINDOWS_ONLY: &str = "Windows only for now";
 const DENIED_LINE: &str = " grant.set changes permissions; only people can do this";
 const DENIED_NEXT: &str = "next: ask the user (Settings › Permissions)";
 
@@ -109,6 +113,9 @@ enum Pending {
     Mode {
         was_tell: bool,
     },
+    Pc {
+        was: bool,
+    },
 }
 
 enum Do {
@@ -128,6 +135,7 @@ enum Do {
     RemoveRule(RuleId),
     Appearance(bool),
     Mode(bool),
+    Pc(bool),
     Retry,
 }
 
@@ -144,6 +152,7 @@ pub struct State {
     text: String,
     appearance_off: bool,
     tell: bool,
+    pc: bool,
     pending: HashMap<PortCommandId, Pending>,
     columns: Vec<(ProjectId, String)>,
     rules: Vec<RuleItem>,
@@ -531,6 +540,17 @@ impl State {
                             "layer": "app"
                         }),
                         Pending::Mode { was_tell },
+                    );
+                }
+                Do::Pc(on) => {
+                    let was = self.pc;
+                    self.pc = on;
+                    self.act(
+                        port,
+                        cx,
+                        SETTINGS_SET,
+                        json!({"key": PC_CONTROL, "flag": on, "layer": "app"}),
+                        Pending::Pc { was },
                     );
                 }
                 Do::Retry => {
@@ -1261,6 +1281,49 @@ fn asks_card(ui: &mut Ui, theme: &Theme, state: &State, todo: &mut Vec<Do>) {
     });
 }
 
+fn pc_card(ui: &mut Ui, theme: &Theme, on: bool, windows: bool, todo: &mut Vec<Do>) {
+    let off = (!windows).then_some(PC_WINDOWS_ONLY);
+    let on = on && windows;
+    kit::card(ui, theme, None, 12, |ui| {
+        kit::row(
+            ui,
+            theme,
+            0.0,
+            |ui| {
+                card_title(
+                    ui,
+                    theme,
+                    "Other programs on this PC",
+                    match (off, on) {
+                        (Some(reason), _) => reason,
+                        (None, true) => "On · every use asks you first",
+                        (None, false) => "Off · agents cannot see or use your other programs",
+                    },
+                )
+            },
+            |_| {},
+        );
+        kit::row(
+            ui,
+            theme,
+            Switch::size(theme).x,
+            |ui| kit::title_desc(ui, theme, PC_SWITCH, PC_ALLOWS),
+            |ui| {
+                let response = Switch::new("permissions.pc", PC_SWITCH, on)
+                    .off(off)
+                    .protected()
+                    .action(SETTINGS_SET)
+                    .show(ui, theme);
+                if off.is_none() && response.on_hover_text(PEOPLE_ONLY).clicked() {
+                    todo.push(Do::Pc(!on));
+                }
+            },
+        );
+        ui.add_space(theme.space.s8);
+        kit::muted_sized(ui, theme, PC_NEVER, theme.text.micro);
+    });
+}
+
 fn denied_box(ui: &mut Ui, theme: &Theme) {
     let c = theme.colors;
     let font = FontId::monospace(theme.text.micro);
@@ -1406,6 +1469,7 @@ pub fn show(ui: &mut Ui, state: &mut State, port: &mut dyn AgentPort, cx: &mut C
             reach_card(ui, &theme, state, &mut todo);
             rules_card(ui, &theme, state, &mut form, &mut todo);
             asks_card(ui, &theme, state, &mut todo);
+            pc_card(ui, &theme, state.pc, cfg!(windows), &mut todo);
         });
         ui.vertical(|ui| {
             ui.set_width(rail_w);
@@ -1466,6 +1530,7 @@ pub fn apply(state: &mut State, id: PortCommandId, result: &Result<PortOutcome, 
                     match (row.key.as_str(), &row.value) {
                         (AGENTS_APPEARANCE, Value::Bool(on)) => state.appearance_off = !on,
                         (MCP_AGENT_ADD, Value::String(mode)) => state.tell = mode == "tell",
+                        (PC_CONTROL, Value::Bool(on)) => state.pc = *on,
                         _ => {}
                     }
                 }
@@ -1540,6 +1605,18 @@ pub fn apply(state: &mut State, id: PortCommandId, result: &Result<PortOutcome, 
                 state.error = Some(message.clone());
             }
         },
+        (Pending::Pc { was }, result) => match result {
+            Ok(_) => {
+                state.last = Some(format!(
+                    "You · other programs on this PC {} · just now",
+                    if state.pc { "on" } else { "off" }
+                ));
+            }
+            Err(message) => {
+                state.pc = was;
+                state.error = Some(message.clone());
+            }
+        },
         (Pending::Mode { was_tell }, result) => match result {
             Ok(_) => {
                 state.last = Some(format!(
@@ -1576,7 +1653,7 @@ pub fn event(state: &mut State, event: &Event) {
         .payload
         .get("key")
         .and_then(Value::as_str)
-        .is_some_and(|key| key.starts_with("workspace.grant"));
+        .is_some_and(|key| key.starts_with("workspace.grant") || key == PC_CONTROL);
     if grant_key {
         state.asked = false;
     }

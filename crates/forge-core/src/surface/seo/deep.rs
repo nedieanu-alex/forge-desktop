@@ -611,7 +611,7 @@ fn render_started(
     match reply_of(SEO_DEEP_RUN, reply)? {
         SeoReply::DeepStarted { site, deep } => Ok(ActOutcome {
             text: format!(
-                "deep audit {} started on site {} · forge_wait(\"{SEO_DEEP_FINISHED}\")",
+                "deep audit {} started on site {} · forge_wait([\"{SEO_DEEP_FINISHED}\"])",
                 deep.0, site.0
             ),
             data: json!({"site": site.0, "deep": deep.0}),

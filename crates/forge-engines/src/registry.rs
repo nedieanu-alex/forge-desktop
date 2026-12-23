@@ -16,7 +16,7 @@ use crate::resolve::ResolvedProgram;
 pub const RESUME_PLACEHOLDER: &str = "{resume}";
 pub const MODEL_PLACEHOLDER: &str = "{model}";
 pub const EFFORT_PLACEHOLDER: &str = "{effort}";
-pub const CLAUDE_TOOLS_LEFT_OUT: [&str; 10] = [
+pub const CLAUDE_TOOLS_LEFT_OUT: [&str; 12] = [
     "EnterWorktree",
     "Artifact",
     "ArtifactComments",
@@ -27,6 +27,8 @@ pub const CLAUDE_TOOLS_LEFT_OUT: [&str; 10] = [
     "CronList",
     "RemoteTrigger",
     "ShareOnboardingGuide",
+    "ReportFindings",
+    "Workflow",
 ];
 /// Maximum prompt length passed through argv, in UTF-16 code units. Windows command
 /// lines cap near 32767; Forge rejects earlier rather than relying on the OS error.
@@ -140,7 +142,10 @@ fn builtin_specs() -> Vec<CliSpec> {
             },
             model_args: &["--model", MODEL_PLACEHOLDER],
             effort_args: &["--effort", EFFORT_PLACEHOLDER],
-            extra_env: &[("CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR", "1")],
+            extra_env: &[
+                ("CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR", "1"),
+                ("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "18000000"),
+            ],
             mcp: McpMode::InlineJson,
             plan_usage: PlanUsageMode::Unsupported,
         },
@@ -527,12 +532,18 @@ fn prompt_naming_images(prompt: &str, images: &[PathBuf]) -> String {
     text
 }
 
+pub const CLAUDE_TOOL_TIMEOUT_MS: u64 = 5 * 60 * 60 * 1_000;
+
 fn claude_mcp_json(mcp: &McpAttach) -> String {
     let command = mcp.exe.to_string_lossy();
     let mut servers = serde_json::Map::new();
     servers.insert(
         "forge".to_owned(),
-        serde_json::json!({"command": command, "args": mcp.server_args()}),
+        serde_json::json!({
+            "command": command,
+            "args": mcp.server_args(),
+            "timeout": CLAUDE_TOOL_TIMEOUT_MS,
+        }),
     );
     for server in mcp.user_servers() {
         servers.insert(

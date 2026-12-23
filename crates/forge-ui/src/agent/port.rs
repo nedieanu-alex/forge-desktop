@@ -22,6 +22,7 @@ use forge_core::ipc_index::IndexResponse;
 use forge_core::ipc_m8::{
     CallRefusal, LibraryCall, LibraryReply, ThemeCall, ThemeReply, VaultCall, VaultName, VaultReply,
 };
+use forge_core::ipc_pc::{PcCall, PcLease, PcReply, PcStatus};
 use forge_core::ipc_plugins::{
     GrantState, PluginCall, PluginId, PluginReply, PluginRow, SignerRow,
 };
@@ -34,7 +35,9 @@ use forge_core::ipc_repo::{
     RepoRequest, RepoStatus,
 };
 use forge_core::ipc_seo::{SeoCall, SeoRefusal, SeoReply, SiteId, SiteRow, SiteView};
-use forge_core::ipc_session::{HandoffSpec, SessionCall, SessionLink};
+use forge_core::ipc_session::{
+    ASSISTANT_TITLE, AssistantView, HandoffSpec, SessionCall, SessionLink,
+};
 use forge_core::ipc_term::{TermId, TermInfo, TermSize, TermSpec};
 use forge_core::ipc_workflow::{
     WorkflowCall, WorkflowRefusal, WorkflowReply, WorkflowRow, WorkflowView,
@@ -98,6 +101,7 @@ pub enum PortOperation {
     Index,
     View,
     SessionLinks,
+    Assistant,
     Act,
     Approval,
     Read,
@@ -110,6 +114,7 @@ pub enum PortOperation {
     Workflow,
     Remote,
     Health,
+    Pc,
 }
 
 impl PortOperation {
@@ -259,6 +264,10 @@ pub enum PortOutcome {
         session: SessionId,
         links: Vec<SessionLink>,
     },
+    Assistant {
+        project: ProjectId,
+        view: AssistantView,
+    },
     Acted {
         action: String,
         outcome: forge_core::surface::ActOutcome,
@@ -303,6 +312,10 @@ pub enum PortOutcome {
     Health {
         call: HealthCall,
         reply: Box<HealthReply>,
+    },
+    Pc {
+        call: PcCall,
+        reply: Box<PcReply>,
     },
 }
 
@@ -504,6 +517,7 @@ pub trait AgentPort: Send + 'static {
     fn save_project_seen(&mut self, json: String);
     fn load_ui_state(&mut self) -> PortCommandId;
     fn save_ui_state(&mut self, json: String);
+    fn files_saved(&mut self, _project: ProjectId) {}
     /// The sessions whose live events the window wants. Events of every other session are
     /// dropped before they reach the UI queue; the stored transcript is the source of truth
     /// when a session is opened. `None` lets everything through.
@@ -538,6 +552,8 @@ pub trait AgentPort: Send + 'static {
     fn view_call(&mut self, call: forge_core::ipc_view::ViewCall) -> PortCommandId;
 
     fn session_links(&mut self, session: SessionId) -> PortCommandId;
+    fn assistant(&mut self, project: ProjectId) -> PortCommandId;
+    fn assistant_open(&mut self, project: ProjectId) -> PortCommandId;
 
     fn act(
         &mut self,
@@ -565,6 +581,8 @@ pub trait AgentPort: Send + 'static {
     fn remote(&mut self, call: RemoteCall) -> PortCommandId;
 
     fn health(&mut self, call: HealthCall) -> PortCommandId;
+
+    fn pc(&mut self, call: PcCall) -> PortCommandId;
 
     /// Drain at most one small frame's worth of results and streamed events.
     fn drain_events(&mut self, budget: Duration) -> Vec<PortEvent>;
@@ -603,6 +621,8 @@ pub struct FakeLog(Arc<Mutex<FakeLogInner>>);
 struct FakeLogInner {
     goal_calls: Vec<(SessionId, SessionCall)>,
     question_calls: Vec<(SessionId, SessionCall)>,
+    assistant: AssistantView,
+    assistant_calls: Vec<SessionCall>,
     handoffs: Vec<HandoffSpec>,
     turns: Vec<StartTurn>,
     session_patches: Vec<(SessionId, SessionPatch)>,
@@ -619,6 +639,9 @@ struct FakeLogInner {
     workflow_calls: Vec<WorkflowCall>,
     remote_calls: Vec<RemoteCall>,
     health_calls: Vec<HealthCall>,
+    pc_calls: Vec<PcCall>,
+    pc_lease: Option<PcLease>,
+    pc_error: Option<String>,
     workspace_saves: Vec<ProjectId>,
     head_log: Vec<(SessionId, HeadCall)>,
     view_calls: Vec<forge_core::ipc_view::ViewCall>,
@@ -637,6 +660,7 @@ struct FakeLogInner {
     seen_saves: usize,
     ui_state_disk: Option<String>,
     ui_state_saves: usize,
+    files_saved: Vec<ProjectId>,
     open_requests: Vec<PathBuf>,
     issued: Vec<PortOperation>,
     holds: Vec<PortOperation>,
@@ -735,6 +759,10 @@ impl FakeLog {
         self.with(|inner| inner.ui_state_disk = Some(json.to_owned()));
     }
 
+    pub fn files_saved(&self) -> Vec<ProjectId> {
+        self.with(|inner| inner.files_saved.clone())
+    }
+
     pub fn ui_state_saves(&self) -> usize {
         self.with(|inner| inner.ui_state_saves)
     }
@@ -755,6 +783,22 @@ impl FakeLog {
         self.with(|inner| inner.health_calls.clone())
     }
 
+    pub fn push_event(&self, event: PortEvent) {
+        self.with(|inner| inner.released.push_back(event));
+    }
+
+    pub fn pc_calls(&self) -> Vec<PcCall> {
+        self.with(|inner| inner.pc_calls.clone())
+    }
+
+    pub fn set_pc_lease(&self, lease: Option<PcLease>) {
+        self.with(|inner| inner.pc_lease = lease);
+    }
+
+    pub fn set_pc_error(&self, error: Option<&str>) {
+        self.with(|inner| inner.pc_error = error.map(str::to_owned));
+    }
+
     fn with<T>(&self, f: impl FnOnce(&mut FakeLogInner) -> T) -> T {
         let mut inner = self
             .0
@@ -773,6 +817,14 @@ impl FakeLog {
 
     pub fn handoffs(&self) -> Vec<HandoffSpec> {
         self.with(|inner| inner.handoffs.clone())
+    }
+
+    pub fn set_assistant(&self, view: AssistantView) {
+        self.with(|inner| inner.assistant = view);
+    }
+
+    pub fn assistant_calls(&self) -> Vec<SessionCall> {
+        self.with(|inner| inner.assistant_calls.clone())
     }
 
     pub fn question_calls(&self) -> Vec<(SessionId, SessionCall)> {
@@ -2158,6 +2210,10 @@ impl AgentPort for FakePort {
         )
     }
 
+    fn files_saved(&mut self, project: ProjectId) {
+        self.log.with(|inner| inner.files_saved.push(project));
+    }
+
     fn save_ui_state(&mut self, json: String) {
         self.log.with(|inner| {
             inner.ui_state_saves += 1;
@@ -2564,6 +2620,60 @@ impl AgentPort for FakePort {
         )
     }
 
+    fn assistant(&mut self, project: ProjectId) -> PortCommandId {
+        let view = self.log.with(|inner| {
+            inner
+                .assistant_calls
+                .push(SessionCall::Assistant { project });
+            inner.assistant.clone()
+        });
+        self.issue(
+            PortOperation::Assistant,
+            PortOutcome::Assistant { project, view },
+        )
+    }
+
+    fn assistant_open(&mut self, project: ProjectId) -> PortCommandId {
+        let known = self.log.with(|inner| {
+            inner
+                .assistant_calls
+                .push(SessionCall::AssistantOpen { project });
+            inner.assistant.session
+        });
+        if let Some(message) = self.create_failure.clone() {
+            return self.issue_result(PortOperation::CreateSession, Err(message));
+        }
+        let found = self
+            .sessions
+            .iter()
+            .find(|row| Some(row.session.id) == known)
+            .cloned();
+        let session = found.unwrap_or_else(|| {
+            let id = known.unwrap_or(SessionId(self.sessions.len() as i64 + 1));
+            let now = now_ms();
+            let row = SessionRow {
+                session: Session {
+                    id,
+                    project,
+                    title: ASSISTANT_TITLE.to_owned(),
+                    created_at_ms: now,
+                },
+                status: SessionStatus::Idle,
+                last_active_ms: now,
+                checkpoint: None,
+                settings: SessionSettings::default(),
+            };
+            self.sessions.push(row.clone());
+            row
+        });
+        self.log
+            .with(|inner| inner.assistant.session = Some(session.session.id));
+        self.issue(
+            PortOperation::CreateSession,
+            PortOutcome::SessionCreated { session },
+        )
+    }
+
     fn act(
         &mut self,
         action: &str,
@@ -2791,6 +2901,30 @@ impl AgentPort for FakePort {
                 reply: Box::new(reply),
             },
         )
+    }
+
+    fn pc(&mut self, call: PcCall) -> PortCommandId {
+        let result = self.log.with(|inner| {
+            inner.pc_calls.push(call.clone());
+            if let Some(error) = &inner.pc_error {
+                return Err(error.clone());
+            }
+            Ok(match call {
+                PcCall::Release => PcReply::Released {
+                    app: inner.pc_lease.take().map(|lease| lease.app),
+                },
+                _ => PcReply::Status(PcStatus {
+                    on: true,
+                    supported: true,
+                    lease: inner.pc_lease.clone(),
+                }),
+            })
+        });
+        let result = result.map(|reply| PortOutcome::Pc {
+            call,
+            reply: Box::new(reply),
+        });
+        self.issue_result(PortOperation::Pc, result)
     }
 
     fn index_call(&mut self, call: IndexCall) -> PortCommandId {

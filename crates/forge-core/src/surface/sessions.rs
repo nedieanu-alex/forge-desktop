@@ -11,6 +11,7 @@ use super::spec::{
     ActOutcome, ActionSpec, BindCtx, Class, EventSpec, ReadOutcome, RenderCtx, ResourceSpec, Scope,
     TargetSession, Undo,
 };
+use super::terminal::thousands;
 use crate::acp::{AcpSelection, AgentId};
 use crate::agent::{
     AgentEvent, AgentMode, EffortLevel, ModelId, SessionPatch, SessionRow, SessionSettings,
@@ -55,6 +56,7 @@ pub const DEFAULT_LIMIT: usize = 20;
 pub const TEXT_CAP_BYTES: usize = 3_200;
 pub const TITLE_CHARS: usize = 60;
 const MORE_LINE_BYTES: usize = 128;
+const PART_LABEL_BYTES: usize = 64;
 
 pub const DEFAULT_TURNS: u8 = 5;
 pub const MAX_TURNS: u8 = 20;
@@ -173,7 +175,16 @@ pub static RESOURCES: [ResourceSpec; 2] = [
                         max: 4_294_967_295,
                     },
                     required: false,
-                    help: "show this one turn with its answer up to 3,000 characters",
+                    help: "show this one turn with its answer in pages of up to 3,000 characters",
+                },
+                Prop {
+                    name: "from",
+                    ty: Ty::Int {
+                        min: 0,
+                        max: 4_294_967_295,
+                    },
+                    required: false,
+                    help: "with full_turn: skip this many characters of the answer",
                 },
             ],
         },
@@ -183,6 +194,7 @@ pub static RESOURCES: [ResourceSpec; 2] = [
             "engine",
             "prompt",
             "answer",
+            "answer_chars",
             "tools",
             "outcome",
             "input_tokens",
@@ -508,7 +520,7 @@ fn named(ctx: &BindCtx) -> Result<&TargetSession, SurfaceError> {
 
 fn watch_line(session: SessionId) -> String {
     format!(
-        "forge_wait([\"{SESSION_TURN_ENDED}\"], 55, session={})",
+        "forge_wait([\"{SESSION_TURN_ENDED}\"], session={})",
         session.0
     )
 }
@@ -529,12 +541,26 @@ fn bind_transcript(params: &Value, ctx: &BindCtx) -> Result<Request, SurfaceErro
         .and_then(|n| u8::try_from(n).ok())
         .unwrap_or(DEFAULT_TURNS)
         .clamp(1, MAX_TURNS);
+    let (full_turn, from) = (number("full_turn"), number("from"));
+    if from.is_some() && full_turn.is_none() {
+        return Err(refusal(
+            SurfaceErrorCode::BadInput,
+            format!(
+                "`{SESSION_TRANSCRIPT}`: `from` pages through one answer, so it needs `full_turn`"
+            ),
+            Some(format!(
+                "forge_read(\"{SESSION_TRANSCRIPT}\", {{\"session\": {}, \"full_turn\": 1, \"from\": 0}})",
+                session.0
+            )),
+        ));
+    }
     Ok(Request::Session {
         call: SessionCall::Transcript {
             session,
             before: number("before"),
             turns,
-            full_turn: number("full_turn"),
+            full_turn,
+            from,
         },
     })
 }
@@ -989,7 +1015,7 @@ fn configure_refused(err: SessionError) -> SurfaceError {
         ),
         SessionError::Busy(_) => (
             SurfaceErrorCode::Busy,
-            format!("forge_wait([\"{SESSION_TURN_ENDED}\"], 55), then ask again"),
+            format!("forge_wait([\"{SESSION_TURN_ENDED}\"]), then ask again"),
         ),
         SessionError::Stale { .. } | SessionError::Refused(_) | SessionError::BadInput(_) => (
             SurfaceErrorCode::BadInput,
@@ -1163,6 +1189,9 @@ fn render_turn_ended(event: &Event) -> Option<String> {
     if let (Some(input), Some(output)) = (usage.input_tokens, usage.output_tokens) {
         line.push_str(&format!(" · {} in / {} out", tokens(input), tokens(output)));
     }
+    line.push_str(&format!(
+        " · its answer: {SESSION_TRANSCRIPT} {{\"session\": {session}, \"turns\": 1}}"
+    ));
     Some(line)
 }
 
@@ -1209,7 +1238,7 @@ fn render_send(reply: Reply, input: &Value, _ctx: &RenderCtx) -> Result<ActOutco
     let mode = echo(input, "mode", 8).map_or_else(String::new, |mode| format!(" ({mode})"));
     Ok(ActOutcome {
         text: format!(
-            "sent to {} · turn #{} started{mode}\nwatch: forge_wait([\"{SESSION_TURN_ENDED}\"], 55); its line names turn #{}",
+            "sent to {} · turn #{} started{mode}\nwatch: forge_wait([\"{SESSION_TURN_ENDED}\"]); its line names turn #{}",
             asked_session(input),
             turn.0,
             turn.0
@@ -1309,6 +1338,13 @@ pub fn clip_chars(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars.saturating_add(1)).collect()
 }
 
+pub fn answer_part(answer: &str, from: usize, max_chars: usize) -> (String, u32) {
+    (
+        answer.chars().skip(from).take(max_chars + 1).collect(),
+        u32::try_from(answer.chars().count()).unwrap_or(u32::MAX),
+    )
+}
+
 fn clip(text: &str, max_chars: usize, max_bytes: usize) -> (String, bool) {
     let clean: String = text
         .chars()
@@ -1386,7 +1422,53 @@ fn tools_line(turn: &TranscriptTurn) -> Option<String> {
     Some(format!("  tools: {}", items.join(", ")))
 }
 
-fn turn_block(turn: &TranscriptTurn, full: bool, answer_bytes: usize) -> String {
+struct AnswerPart {
+    text: String,
+    from: usize,
+    to: usize,
+    total: usize,
+}
+
+impl AnswerPart {
+    fn of(turn: &TranscriptTurn, from: usize, max_bytes: usize) -> Self {
+        let mut text = String::new();
+        let mut to = from;
+        for c in turn.answer.chars().take(FULL_ANSWER_CHARS) {
+            if text.len() + c.len_utf8() > max_bytes {
+                break;
+            }
+            text.push(if c.is_control() { ' ' } else { c });
+            to += 1;
+        }
+        AnswerPart {
+            text,
+            from,
+            to,
+            total: usize::try_from(turn.answer_chars).unwrap_or(usize::MAX),
+        }
+    }
+
+    fn line(&self) -> String {
+        if self.total == 0 || (self.from == 0 && self.text.trim().is_empty()) {
+            return "  answer: (none)".to_owned();
+        }
+        if self.text.is_empty() {
+            return format!("  answer: (it ends at character {})", thousands(self.total));
+        }
+        if self.from == 0 && self.to == self.total {
+            return format!("  answer: {}", self.text.trim());
+        }
+        format!(
+            "  answer, characters {} to {} of {}: {}",
+            thousands(self.from + 1),
+            thousands(self.to),
+            thousands(self.total),
+            self.text
+        )
+    }
+}
+
+fn turn_block(turn: &TranscriptTurn, part: Option<&AnswerPart>, answer_bytes: usize) -> String {
     let mut head = format!(
         "turn {} · {} · {} · ",
         turn.n,
@@ -1405,33 +1487,31 @@ fn turn_block(turn: &TranscriptTurn, full: bool, answer_bytes: usize) -> String 
     let (prompt, _) = clip(&turn.prompt, PROMPT_CHARS, usize::MAX);
     let mut lines = vec![head, format!("  you: {prompt}")];
     lines.extend(tools_line(turn));
-    let limit = if full {
-        FULL_ANSWER_CHARS
-    } else {
-        ANSWER_CHARS
-    };
-    let answer = match clip(&turn.answer, limit, answer_bytes) {
+    if let Some(part) = part {
+        lines.push(part.line());
+        return lines.join("\n");
+    }
+    let answer = match clip(&turn.answer, ANSWER_CHARS, answer_bytes) {
         (answer, _) if answer.is_empty() => "(none)".to_owned(),
         (answer, false) => answer,
-        (answer, true) if full => format!("{answer} (cut)"),
         (answer, true) => format!("{answer} (cut; full_turn={})", turn.n),
     };
     lines.push(format!("  answer: {answer}"));
     lines.join("\n")
 }
 
-fn turn_data(turn: &TranscriptTurn, full: bool) -> Value {
-    let limit = if full {
-        FULL_ANSWER_CHARS
-    } else {
-        ANSWER_CHARS
+fn turn_data(turn: &TranscriptTurn, part: Option<&AnswerPart>) -> Value {
+    let answer = match part {
+        Some(part) => part.text.clone(),
+        None => clip(&turn.answer, ANSWER_CHARS, usize::MAX).0,
     };
     json!({
         "n": turn.n,
         "mode": snake(&turn.mode),
         "engine": turn.engine,
         "prompt": clip(&turn.prompt, PROMPT_CHARS, usize::MAX).0,
-        "answer": clip(&turn.answer, limit, usize::MAX).0,
+        "answer": answer,
+        "answer_chars": turn.answer_chars,
         "tools": turn.tools.iter().take(TOOL_TALLIES).map(|tool| json!({
             "name": cut(&tool.name, TOOL_NAME_CHARS),
             "calls": tool.calls,
@@ -1458,22 +1538,38 @@ fn render_transcript(
         _ => return Err(unexpected_reply(SESSION_TRANSCRIPT)),
     };
     let full = int_param(params, "full_turn").is_some();
+    let from = int_param(params, "from")
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(0);
     let all: Vec<&TranscriptTurn> = page.turns.iter().collect();
     let budget = TEXT_CAP_BYTES - MORE_LINE_BYTES - transcript_header(&page, &all, ctx.rev).len();
     let mut blocks: Vec<(String, &TranscriptTurn)> = Vec::new();
     let mut used = 0;
-    for turn in page.turns.iter().rev() {
+    let mut part = None;
+    for turn in page
+        .turns
+        .iter()
+        .rev()
+        .take(if full { 0 } else { usize::MAX })
+    {
         let room = budget.saturating_sub(used + 1);
-        let mut block = turn_block(turn, full, usize::MAX);
+        let mut block = turn_block(turn, None, usize::MAX);
         if block.len() > room {
             if !blocks.is_empty() {
                 break;
             }
-            let fixed = turn_block(turn, full, 0).len() + 8;
-            block = turn_block(turn, full, room.saturating_sub(fixed));
+            let fixed = turn_block(turn, None, 0).len() + 8;
+            block = turn_block(turn, None, room.saturating_sub(fixed));
         }
         used += block.len() + 1;
         blocks.push((block, turn));
+    }
+    if full && let Some(turn) = page.turns.last() {
+        let around = turn_block(turn, Some(&AnswerPart::of(turn, from, 0)), 0).len();
+        let room = budget.saturating_sub(around + PART_LABEL_BYTES);
+        let shown = AnswerPart::of(turn, from, room);
+        blocks.push((turn_block(turn, Some(&shown), 0), turn));
+        part = Some(shown);
     }
     blocks.reverse();
     let shown: Vec<&TranscriptTurn> = blocks.iter().map(|(_, turn)| *turn).collect();
@@ -1482,12 +1578,16 @@ fn render_transcript(
         text.push('\n');
         text.push_str(block);
     }
-    let more = match shown.first() {
-        Some(first) if !full && first.n > 1 => Some(format!(
+    let more = match (shown.first(), &part) {
+        (Some(turn), Some(part)) if part.from < part.to && part.to < part.total => Some(format!(
+            "forge_read(\"{SESSION_TRANSCRIPT}\", {})",
+            json!({"session": page.session.0, "full_turn": turn.n, "from": part.to})
+        )),
+        (Some(first), None) if first.n > 1 => Some(format!(
             "forge_read(\"{SESSION_TRANSCRIPT}\", {})",
             json!({"session": page.session.0, "before": first.n})
         )),
-        Some(_) | None => None,
+        _ => None,
     };
     if let Some(more) = &more {
         text.push_str("\n… more: ");
@@ -1498,7 +1598,8 @@ fn render_transcript(
         "title": page.title,
         "total_turns": page.total_turns,
         "links": page.links.iter().map(|link| link_note(page.session, link)).collect::<Vec<_>>(),
-        "rows": shown.iter().map(|turn| turn_data(turn, full)).collect::<Vec<_>>(),
+        "rows": shown.iter().map(|turn| turn_data(turn, part.as_ref())).collect::<Vec<_>>(),
+        "more": more,
     });
     if ReadFormat::of(params) == ReadFormat::Json {
         text = data.to_string();

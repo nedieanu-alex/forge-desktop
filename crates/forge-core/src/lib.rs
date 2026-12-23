@@ -22,6 +22,7 @@ pub mod ipc_evidence;
 pub mod ipc_health;
 pub mod ipc_index;
 pub mod ipc_m8;
+pub mod ipc_pc;
 pub mod ipc_plugins;
 pub mod ipc_remote;
 pub mod ipc_repo;

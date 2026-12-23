@@ -87,6 +87,7 @@ pub const LOG_LEVEL: &str = "log.level";
 pub const AGENTS_APPEARANCE: &str = "agents.appearance";
 pub const MCP_AGENT_ADD: &str = "mcp.agent_add";
 pub const WORKSPACE_GRANT_LEADS: &str = "workspace.grant.leads";
+pub const PC_CONTROL: &str = "pc.control";
 pub const WORKSPACE_GRANT_ROLES: &str = "workspace.grant.roles";
 pub const PATHS_WORK_DIR: &str = "paths.work_dir";
 pub const TOOLS_DIR: &str = "tools.dir";
@@ -101,6 +102,9 @@ pub const CRASH_KEEP: &str = "crash.keep";
 pub const INDEX_BACKEND: &str = "index.backend";
 pub const NOTIFY_FINISHED: &str = "notify.finished";
 pub const NOTIFY_NEEDS_YOU: &str = "notify.needs_you";
+pub const ASSISTANT_VOICE: &str = "assistant.voice";
+pub const ASSISTANT_VOICE_NAME: &str = "assistant.voice_name";
+pub const ASSISTANT_VOICE_RATE: &str = "assistant.voice_rate";
 pub const EVIDENCE_TOOL_NODE: &str = "evidence.tool.node";
 pub const EVIDENCE_TOOL_GHIDRA: &str = "evidence.tool.ghidra";
 pub const EVIDENCE_TOOL_JDK: &str = "evidence.tool.jdk";
@@ -150,7 +154,7 @@ pub fn role_grant(line: &str) -> Option<(&str, GrantValue)> {
     Some((role, value))
 }
 
-pub static SETTINGS: [SettingSpec; 41] = [
+pub static SETTINGS: [SettingSpec; 45] = [
     SettingSpec {
         key: DEV_COMMAND,
         help: "the command that starts this project's dev server",
@@ -486,10 +490,37 @@ pub static SETTINGS: [SettingSpec; 41] = [
     ),
     app_spec(
         NOTIFY_NEEDS_YOU,
-        "tell me when an agent needs an approval or an answer from me",
+        "tell me when an agent needs an approval or an answer from me, or an automation fails",
         SettingKind::Flag,
         SettingDefault::Flag(true),
         false,
+    ),
+    app_spec(
+        ASSISTANT_VOICE,
+        "read the assistant's answers aloud while its screen is open",
+        SettingKind::Flag,
+        SettingDefault::Flag(true),
+        false,
+    ),
+    app_spec(
+        ASSISTANT_VOICE_NAME,
+        "the id of the installed voice that reads the assistant's answers; unset picks one",
+        SettingKind::Text { max_len: 260 },
+        SettingDefault::Unset,
+        false,
+    ),
+    app_spec(
+        ASSISTANT_VOICE_RATE,
+        "how fast the assistant's voice reads, in percent of its normal speed",
+        SettingKind::Number { min: 60, max: 180 },
+        SettingDefault::Number(100),
+        false,
+    ),
+    security_spec(
+        PC_CONTROL,
+        "your chats may ask to read and press in one open Windows app at a time",
+        SettingKind::Flag,
+        SettingDefault::Flag(false),
     ),
 ];
 

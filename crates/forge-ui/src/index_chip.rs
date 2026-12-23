@@ -131,14 +131,7 @@ pub fn popup_status_line(index: &IndexState, project: Option<ProjectId>) -> Stri
             symbols,
             synced_ms,
         } => {
-            let elapsed = (now_ms() as i64 - synced_ms).max(0) as u64 / 60_000;
-            let ago = if elapsed < 1 {
-                "just now".to_owned()
-            } else if elapsed < 60 {
-                format!("{elapsed}m ago")
-            } else {
-                format!("{}h ago", elapsed / 60)
-            };
+            let ago = crate::usage_popover::ago_text(synced_ms, now_ms() as i64);
             if synced_ms <= 0 {
                 format!("{files} files · {symbols} symbols")
             } else {
@@ -231,18 +224,18 @@ pub fn show_index_chip(
         .stroke(Stroke::new(1.0, c.border_strong))
         .corner_radius(egui::CornerRadius::same(theme.radii.r10))
         .inner_margin(Margin::same(theme.space.s6 as i8));
+    let status = popup_status_line(index, project);
+    let status_font = font_regular(theme.text.meta);
+    let width =
+        crate::theme::text_width(ui.painter(), &status, status_font.clone()) + 4.0 * theme.space.s6;
     egui::Popup::menu(&button)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .gap(theme.space.s4)
         .frame(frame)
-        .width(230.0)
+        .width(width.clamp(230.0, 300.0))
         .show_solid(&button.ctx, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 3.0);
-            ui.label(
-                RichText::new(popup_status_line(index, project))
-                    .font(font_regular(theme.text.meta))
-                    .color(c.text_muted),
-            );
+            ui.label(RichText::new(status).font(status_font).color(c.text_muted));
             ui.add_space(theme.space.s4);
             let installed = state != ChipState::OffInstall;
             let usable = installed && !matches!(index.phase(project), IndexPhase::NotInstalled);

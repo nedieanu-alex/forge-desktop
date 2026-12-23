@@ -16,6 +16,7 @@ mod activity;
 mod approvals;
 pub mod artifacts_export;
 mod artifacts_wire;
+mod assistant_wire;
 pub mod browser_wire;
 pub mod client;
 mod compact_wire;
@@ -30,6 +31,7 @@ mod goal_wire;
 mod grants_wire;
 mod handoff_wire;
 mod health_wire;
+mod heard;
 pub mod hub;
 pub mod hydra_wire;
 pub mod index_wire;
@@ -42,6 +44,7 @@ pub mod mcp_catalog;
 mod mcp_wire;
 pub mod model_lists;
 pub mod pairs_wire;
+pub mod pc_wire;
 mod permission_wire;
 mod planner_wire;
 pub mod plugins_wire;
@@ -167,6 +170,7 @@ pub struct DaemonConfig {
     pub webhook_port: Option<u16>,
     pub webhook_addr: HookAddr,
     pub autostart: Option<Arc<dyn forge_paths::autostart::Autostart>>,
+    pub pc: Option<pc_wire::PcSetup>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -243,6 +247,7 @@ impl DaemonConfig {
             webhook_port: None,
             webhook_addr: HookAddr::default(),
             autostart: None,
+            pc: None,
         }
     }
 

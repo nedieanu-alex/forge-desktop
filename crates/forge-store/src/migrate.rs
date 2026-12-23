@@ -89,6 +89,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "seo_deep",
         sql: include_str!("../migrations/0015_seo_deep.sql"),
     },
+    Migration {
+        version: 16,
+        name: "session_origins_by",
+        sql: include_str!("../migrations/0016_session_origins_by.sql"),
+    },
 ];
 
 /// The highest version in `migrations` (0 when empty).

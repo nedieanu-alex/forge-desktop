@@ -1056,12 +1056,15 @@ fn card(ui: &mut Ui, theme: &Theme, row: &PluginRow, view: &CardView<'_>, out: &
 fn top_row(ui: &mut Ui, theme: &Theme, row: &PluginRow, out: &mut Vec<Do>) {
     let c = theme.colors;
     let id = row.id.as_str();
+    let line = (theme.text.dense * theme.text.line).max(ui.spacing().interact_size.y);
+    let text_h = 2.0 * line;
     ui.horizontal(|ui| {
+        ui.set_min_height(text_h.max(theme.sizes.icon_button));
         ui.spacing_mut().item_spacing.x = theme.space.s10;
         plugin_consent::glyph(ui, theme, &row.display_name, theme.sizes.icon_button);
         let switch_w = Switch::size(theme).x;
         let width = (ui.available_width() - switch_w - theme.space.s10).max(0.0);
-        ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+        ui.allocate_ui_with_layout(vec2(width, text_h), Layout::top_down(Align::Min), |ui| {
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.horizontal(|ui| {

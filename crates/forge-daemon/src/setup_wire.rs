@@ -77,6 +77,9 @@ pub(crate) async fn card_notes(
         Request::Plugins { call } => crate::plugins_wire::card_notes(shared, call)
             .await
             .map_err(|refusal| asked_nothing(plugins::teach(refusal, id))),
+        Request::Pc { call } => crate::pc_wire::card_notes(shared, call)
+            .await
+            .map_err(asked_nothing),
         Request::Index {
             call: IndexCall::Install { dest, version, .. },
             ..
@@ -204,6 +207,7 @@ pub(crate) async fn card_print(
             .await
             .map_err(|err| internal(&err.message)),
         Request::Plugins { call } => Ok(crate::plugins_wire::card_state(shared, call).await),
+        Request::Pc { call } => Ok(crate::pc_wire::card_print(shared, call).await),
         Request::Session {
             call: SessionCall::Configure { session, .. },
         } => {

@@ -75,19 +75,15 @@ impl State {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, theme: &Theme, lifted: bool) -> Option<Action> {
+    pub fn show(&mut self, ui: &mut Ui, theme: &Theme, top: f32) -> Option<Action> {
         let notice = self.notice.clone()?;
         let c = theme.colors;
-        let lift = if lifted { theme.space.s22 * 3.0 } else { 0.0 };
         let mut open = false;
         let mut dismissed = false;
         crate::kit::popup_area(egui::Id::unique("forge.crash_notice"))
             .anchor(
-                Align2::RIGHT_BOTTOM,
-                vec2(
-                    -theme.space.s18,
-                    -(theme.sizes.status_bar + theme.space.s16 + lift),
-                ),
+                Align2::RIGHT_TOP,
+                vec2(-theme.space.s18, top + theme.space.s16),
             )
             .show(ui.ctx(), |ui| {
                 Frame::new()

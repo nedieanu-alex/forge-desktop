@@ -3,8 +3,8 @@ use forge_core::agent::TurnId;
 use forge_core::ipc_activity::{ActivityEnd, ProjectActivity};
 use forge_core::{Project, ProjectId, SessionId};
 
-use super::data;
 use super::{Env, ONE, Scene, Size, Step, THREE, Themes};
+use super::{assistant, data};
 use crate::Shell;
 use crate::agent::queue::QueuedMessage;
 use crate::automations::{Dialog, Do, Mode};
@@ -140,6 +140,34 @@ fn agent_approvals_rule(shell: &mut Shell, env: &Env, step: usize) {
     if let Some(id) = approvals.rows().first().map(|row| row.view.id) {
         approvals.toggle_rule(id);
     }
+}
+
+fn pc_approval(shell: &mut Shell, _: &Env, _: usize) {
+    agentic(shell);
+    shell.open_sample_approval_list(vec![crate::sample::sample_pc_approval()]);
+}
+
+fn pc_use(shell: &mut Shell, env: &Env, at: usize) {
+    let mut lease = crate::sample::sample_pc_use(SessionId(1));
+    match at {
+        0 => agent(shell, env, 0),
+        1 => ide(shell, env, 0),
+        2 => {
+            assistant::state(shell, env, assistant::WORKING);
+            lease.session = assistant::CHAT;
+        }
+        3 => shell.open_settings(Page::General),
+        4 => shell.open_sample_seo(),
+        _ => {
+            agent(shell, env, 0);
+            lease.app = "Paint and photo studio for the whole family 2027".to_owned();
+            if let Some(row) = shell.agent_state_mut().sessions.first_mut() {
+                lease.session = row.session.id;
+                row.session.title = "Move the pager into the shared kit, keep the old links, and tell me which pages still use the first version".to_owned();
+            }
+        }
+    }
+    shell.open_sample_pc_use(lease);
 }
 
 fn stand(shell: &mut Shell, action: &str) {
@@ -577,6 +605,17 @@ fn notice_toast(shell: &mut Shell, env: &Env, arg: usize) {
         project: ProjectId(2),
         name: "docs-site".to_owned(),
         kind: NoticeKind::NeedsYou,
+        workflow: None,
+    });
+}
+
+fn run_failed_toast(shell: &mut Shell, env: &Env, arg: usize) {
+    project_dots(shell, env, arg);
+    shell.show_sample_notice(&Notice {
+        project: ProjectId(2),
+        name: "docs-site".to_owned(),
+        kind: NoticeKind::RunFailed,
+        workflow: "morning-tests".try_into().ok(),
     });
 }
 
@@ -821,7 +860,43 @@ macro_rules! settings_page {
 
 const GOAL_SIZES: &[Size] = &[(1280, 720), (960, 600)];
 
+macro_rules! assistant_state {
+    ($name:literal, $state:expr, $steps:expr) => {
+        arg(
+            scene(
+                $name,
+                assistant::SIZES,
+                Themes::Every,
+                assistant::state,
+                $steps,
+            ),
+            $state,
+        )
+    };
+}
+
+const SEE_END: &[Step] = &[SETTLE, Step::Scroll(20_000.0), Step::Frames(6)];
+
+const PC_SIZES: &[Size] = &[(1440, 900), (960, 600)];
+
+macro_rules! pc_scene {
+    ($name:literal, $at:literal, $sizes:expr, $steps:expr) => {
+        arg(scene($name, $sizes, Themes::Every, pc_use, $steps), $at)
+    };
+}
+
 pub const SCENES: &[Scene] = &[
+    pc_scene!("pc-bar-agent", 0, PC_SIZES, &[]),
+    pc_scene!("pc-bar-ide", 1, PC_SIZES, &[]),
+    pc_scene!("pc-bar-assistant", 2, assistant::SIZES, assistant::SETTLE),
+    pc_scene!("pc-bar-settings", 3, PC_SIZES, &[]),
+    pc_scene!("pc-bar-seo", 4, PC_SIZES, &[]),
+    pc_scene!("pc-bar-long", 5, PC_SIZES, &[]),
+    scene("pc-approval", PC_SIZES, Themes::Every, pc_approval, &[]),
+    real(arg(
+        scene("pc-switch", PC_SIZES, Themes::Every, settings, SEE_END),
+        8,
+    )),
     scene("kit-sheet", ONE, Themes::Both, kit_sheet, FOCUS_FIELD),
     state!("rest-sheet", kit_sheet, SETTLE),
     state!("primary-hover", kit_sheet, Step::Hover("sheet.primary")),
@@ -984,6 +1059,13 @@ pub const SCENES: &[Scene] = &[
         CLICK_PROJECT,
     ),
     scene("toast-notice", ONE, Themes::Dark, notice_toast, FADE),
+    scene(
+        "toast-run-failed",
+        ONE,
+        Themes::Both,
+        run_failed_toast,
+        FADE,
+    ),
     scene("ide-scm-status", ONE, Themes::Dark, ide_scm_status, &[]),
     scene("agent-session-menu", ONE, Themes::Dark, agent, CLICK_MENU),
     scene("agent-engine-menu", ONE, Themes::Dark, agent, CLICK_AGENT),
@@ -1186,6 +1268,29 @@ pub const SCENES: &[Scene] = &[
     arg(
         real(scene("stress-planner", ONE, Themes::Dark, planner, &[])),
         1,
+    ),
+    assistant_state!("assistant-resting", 0, assistant::SETTLE),
+    assistant_state!("assistant-listening", 1, assistant::SETTLE),
+    assistant_state!("assistant-thinking", 2, assistant::SETTLE),
+    assistant_state!("assistant-working", 3, assistant::SETTLE),
+    assistant_state!("assistant-speaking-quiet", 4, assistant::SETTLE),
+    assistant_state!("assistant-speaking", 5, assistant::SETTLE),
+    assistant_state!("assistant-speaking-loud", 6, assistant::SETTLE),
+    assistant_state!("assistant-needs-you", 7, assistant::SETTLE),
+    assistant_state!("assistant-failed", 8, assistant::SETTLE),
+    assistant_state!("assistant-no-project", 9, assistant::SETTLE),
+    assistant_state!("assistant-empty", 10, assistant::SETTLE),
+    assistant_state!("assistant-no-engine", 11, assistant::SETTLE),
+    assistant_state!("assistant-full", 12, assistant::SETTLE),
+    assistant_state!("assistant-no-voice", 13, assistant::SETTLE),
+    assistant_state!("assistant-stopped", 14, assistant::SETTLE),
+    assistant_state!("assistant-voice-menu", 0, assistant::VOICE_MENU),
+    scene(
+        "assistant-sheet",
+        assistant::SHEET,
+        Themes::Every,
+        assistant::sheet,
+        &[],
     ),
     scene("empty", ONE, Themes::Dark, nothing, &[]),
 ];

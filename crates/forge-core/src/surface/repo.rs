@@ -608,7 +608,7 @@ fn teach(err: RepoError, id: &str, input: &Value) -> SurfaceError {
         RepoError::BusyProject => (
             SurfaceErrorCode::Busy,
             "another session is writing in this project".to_owned(),
-            Some(r#"forge_wait(["session.turn.ended"], 55)"#.to_owned()),
+            Some(r#"forge_wait(["session.turn.ended"])"#.to_owned()),
         ),
         RepoError::NotARepo => (
             SurfaceErrorCode::Unavailable,

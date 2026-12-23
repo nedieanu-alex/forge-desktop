@@ -1,7 +1,8 @@
 use super::{
-    approval, artifacts, bench, browser, compact, editor, engines, evidence, goal, grants, handoff,
-    heads, health, index, info, ledger, library, mcp, planner, plugins, projects, question, remote,
-    repo, retry, seo, sessions, settings, terminal, themes, vault, verify, view, workflows,
+    approval, artifacts, assistant, bench, browser, compact, editor, engines, evidence, goal,
+    grants, handoff, heads, health, index, info, ledger, library, mcp, pc, planner, plugins,
+    projects, question, remote, repo, retry, seo, sessions, settings, terminal, themes, vault,
+    verify, view, workflows,
 };
 use crate::browser::describe;
 use crate::hydra::{HeadCall, McpCap};
@@ -92,6 +93,7 @@ pub fn later_ids() -> Vec<&'static str> {
         workflows::LATER,
         remote::LATER,
         health::LATER,
+        pc::LATER,
         bench::LATER,
     ]
     .concat()
@@ -151,6 +153,7 @@ pub fn exposure(req: &Request) -> Exposure {
                 FileOp::Rename { .. } => editor::EXPOSE_FILE_RENAME,
                 FileOp::Delete { .. } => editor::EXPOSE_FILE_DELETE,
             },
+            EditorCall::Saved { .. } => Exposure::NotForAgents(NotForAgents::WindowHost),
         },
         Request::Approval { call } => approval::exposure(call),
         Request::Vault { call } => vault::exposure(call),
@@ -171,6 +174,7 @@ pub fn exposure(req: &Request) -> Exposure {
         Request::Remote { call } => remote::exposure(call),
         Request::Health { call } => health::exposure(call),
         Request::View { call } => view::exposure(call),
+        Request::Pc { call } => pc::exposure(call),
         Request::Find { .. } => Exposure::Door,
     }
 }
@@ -199,6 +203,8 @@ fn session_exposure(call: &SessionCall) -> Exposure {
         SessionCall::QuestionAnswer { .. } => question::EXPOSE_ANSWER,
         SessionCall::QuestionSkip { .. } => question::EXPOSE_SKIP,
         SessionCall::Retry { .. } => retry::EXPOSE_RETRY,
+        SessionCall::Assistant { .. } => assistant::EXPOSE_ASSISTANT,
+        SessionCall::AssistantOpen { .. } => Exposure::NotForAgents(NotForAgents::WindowHost),
     }
 }
 
@@ -238,6 +244,7 @@ pub fn request_cap(req: &Request) -> Option<&McpCap> {
         | Request::Remote { .. }
         | Request::Health { .. }
         | Request::View { .. }
+        | Request::Pc { .. }
         | Request::Ping
         | Request::Status
         | Request::Publish { .. }

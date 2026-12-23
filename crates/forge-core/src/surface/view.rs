@@ -10,7 +10,7 @@ use super::spec::{
 };
 use crate::hydra::HeadId;
 use crate::ipc::{Reply, Request};
-use crate::ipc_view::{PanelCall, Side, ViewCall, ViewReply, ViewState};
+use crate::ipc_view::{AppScreen, PanelCall, Side, ViewCall, ViewReply, ViewState};
 use crate::{Event, SessionId};
 
 pub const FEATURE_HEADS: &str = "heads";
@@ -28,7 +28,32 @@ pub const PANEL_CHANGED: &str = "panel.changed";
 pub const CALL_EVENT_KIND: &str = "view.call";
 pub const CHANGED_EVENT_KIND: &str = "view.changed";
 
-pub const PANEL_ITEMS: &[&str] = &["sessions", "files", "search", "git", "usage"];
+pub const PANEL_ITEMS: &[&str] = &[
+    "sessions",
+    "files",
+    "search",
+    "git",
+    "planner",
+    "artifacts",
+    "evidence",
+    "usage",
+    "settings",
+];
+pub const PANEL_CHOICES: &[&str] = &[
+    "chat",
+    "sessions",
+    "files",
+    "search",
+    "git",
+    "planner",
+    "artifacts",
+    "evidence",
+    "seo",
+    "automations",
+    "usage",
+    "settings",
+    "assistant",
+];
 const PANEL_SIDES: &[&str] = &["left", "bottom", "right"];
 
 pub const EXPOSE_FOCUS: Exposure = Exposure::Action(HEADS_FOCUS);
@@ -76,11 +101,28 @@ const SIDE: Prop = Prop {
     help: "which panel to open or close",
 };
 
+const OPEN: Prop = Prop {
+    name: "open",
+    ty: Ty::Bool,
+    required: false,
+    help: "true opens it, false closes it; leave out to flip it",
+};
+
 const ITEM: Prop = Prop {
     name: "item",
-    ty: Ty::Enum(PANEL_ITEMS),
+    ty: Ty::Enum(PANEL_CHOICES),
     required: true,
-    help: "what the side panel shows",
+    help: "what to bring into view",
+};
+
+const CHAT_SESSION: Prop = Prop {
+    name: "session",
+    ty: Ty::Int {
+        min: 1,
+        max: i64::MAX,
+    },
+    required: false,
+    help: "with item chat: the session to show; default the one shown now",
 };
 
 const PAGE: Prop = Prop {
@@ -107,7 +149,7 @@ const SHOW: Prop = Prop {
 pub static RESOURCES: [ResourceSpec; 1] = [ResourceSpec {
     id: PANEL_STATE,
     feature: FEATURE_EDITOR,
-    help: "what the Forge window shows: layout, side panel, tabs, page, head",
+    help: "what the Forge window shows: layout, open panels, browser, page, head",
     label: "Show window state",
     scope: Scope::App,
     params: Schema::EMPTY,
@@ -116,9 +158,15 @@ pub static RESOURCES: [ResourceSpec; 1] = [ResourceSpec {
         "side_item",
         "bottom_tab",
         "right_tab",
+        "bottom_open",
+        "right_open",
+        "browser_open",
+        "session",
+        "project",
         "route",
         "settings_page",
         "focused_head",
+        "confirmed",
     ],
     bind: bind_state,
     render: render_state,
@@ -151,9 +199,11 @@ pub static ACTIONS: [ActionSpec; 5] = [
         label: "Toggle a panel",
         class: Class::Read,
         scope: Scope::App,
-        input: Schema { props: &[SIDE] },
+        input: Schema {
+            props: &[SIDE, OPEN],
+        },
         output: "asked",
-        example: r#"{"side": "bottom"}"#,
+        example: r#"{"side": "bottom", "open": true}"#,
         errors: ERRORS,
         undo: Undo::None,
         bind: bind_toggle,
@@ -164,11 +214,13 @@ pub static ACTIONS: [ActionSpec; 5] = [
     ActionSpec {
         id: PANEL_SHOW,
         feature: FEATURE_EDITOR,
-        help: "open the side panel on sessions, files, search, git or usage",
-        label: "Show a side panel",
+        help: "show a screen or side panel: chat, planner, artifacts, seo, automations, git…",
+        label: "Show a screen or panel",
         class: Class::Read,
         scope: Scope::App,
-        input: Schema { props: &[ITEM] },
+        input: Schema {
+            props: &[ITEM, CHAT_SESSION],
+        },
         output: "asked",
         example: r#"{"item": "git"}"#,
         errors: ERRORS,
@@ -232,7 +284,7 @@ pub fn exposure(call: &ViewCall) -> Exposure {
     match call {
         ViewCall::FocusHead { .. } => EXPOSE_FOCUS,
         ViewCall::Panel(PanelCall::Toggle { .. }) => EXPOSE_TOGGLE,
-        ViewCall::Panel(PanelCall::Show { .. }) => EXPOSE_SHOW,
+        ViewCall::Panel(PanelCall::Show { .. } | PanelCall::Chat { .. }) => EXPOSE_SHOW,
         ViewCall::Settings { .. } => EXPOSE_SETTINGS,
         ViewCall::Browser { .. } => EXPOSE_BROWSER,
         ViewCall::Read => EXPOSE_STATE,
@@ -288,24 +340,43 @@ fn bind_toggle(input: &Value, _ctx: &BindCtx) -> Result<Request, SurfaceError> {
             )
         })?;
     Ok(Request::View {
-        call: ViewCall::Panel(PanelCall::Toggle { side }),
+        call: ViewCall::Panel(PanelCall::Toggle {
+            side,
+            open: input.get("open").and_then(Value::as_bool),
+        }),
     })
 }
 
 fn bind_show(input: &Value, _ctx: &BindCtx) -> Result<Request, SurfaceError> {
     let item = text_of(input, "item")
-        .filter(|item| PANEL_ITEMS.contains(item))
+        .filter(|item| PANEL_CHOICES.contains(item))
         .ok_or_else(|| {
             bad(
-                format!("`item` is one of {}", PANEL_ITEMS.join(", ")),
+                format!("`item` is one of {}", PANEL_CHOICES.join(", ")),
                 r#"forge_do("panel.show", {"item": "git"})"#,
                 "read panel.state to see what the side panel shows now",
             )
         })?;
-    Ok(Request::View {
-        call: ViewCall::Panel(PanelCall::Show {
+    let call = match int_param(input, "session").map(SessionId) {
+        None => PanelCall::Show {
             item: item.to_owned(),
-        }),
+        },
+        Some(session) if AppScreen::from_slug(item) == Some(AppScreen::Chat) => {
+            PanelCall::Chat { session }
+        }
+        Some(session) => {
+            return Err(bad(
+                format!("`session` goes with item chat, not {item}"),
+                &format!(
+                    "forge_do(\"panel.show\", {{\"item\": \"chat\", \"session\": {}}})",
+                    session.0
+                ),
+                "leave `session` out, or show the chat",
+            ));
+        }
+    };
+    Ok(Request::View {
+        call: ViewCall::Panel(call),
     })
 }
 
@@ -400,21 +471,32 @@ fn render_toggle(
     _ctx: &RenderCtx,
 ) -> Result<ActOutcome, SurfaceError> {
     let side = text_of(input, "side").unwrap_or_default();
+    let open = input.get("open").and_then(Value::as_bool);
+    let verb = match open {
+        Some(true) => "open",
+        Some(false) => "close",
+        None => "toggle",
+    };
     asked(
         reply,
         PANEL_TOGGLE,
-        format!("asked the window to toggle the {} panel", cut(side, 12)),
-        json!({"asked": true, "side": side}),
+        format!("asked the window to {verb} the {} panel", cut(side, 12)),
+        json!({"asked": true, "side": side, "open": open}),
     )
 }
 
 fn render_show(reply: Reply, input: &Value, _ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
     let item = text_of(input, "item").unwrap_or_default();
+    let session = int_param(input, "session");
+    let what = match session {
+        Some(id) => format!("chat #{id}"),
+        None => cut(item, 12),
+    };
     asked(
         reply,
         PANEL_SHOW,
-        format!("asked the window to show {}", cut(item, 12)),
-        json!({"asked": true, "item": item}),
+        format!("asked the window to show {what}"),
+        json!({"asked": true, "item": item, "session": session}),
     )
 }
 
@@ -462,10 +544,19 @@ fn describe(state: &ViewState) -> String {
     let mut parts = vec![
         format!("layout {}", or_dash(&state.layout)),
         format!("side {}", or_dash(&state.side_item)),
-        format!("bottom {}", or_dash(&state.bottom_tab)),
-        format!("right {}", or_dash(&state.right_tab)),
-        format!("route {}", or_dash(&state.route)),
+        format!("bottom {}", tab(&state.bottom_tab, state.bottom_open)),
+        format!("right {}", tab(&state.right_tab, state.right_open)),
     ];
+    if let Some(open) = state.browser_open {
+        parts.push(format!("browser {}", open_word(open)));
+    }
+    if let Some(project) = state.project {
+        parts.push(format!("project #{}", project.0));
+    }
+    if let Some(session) = state.session {
+        parts.push(format!("chat #{}", session.0));
+    }
+    parts.push(format!("route {}", or_dash(&state.route)));
     if let Some(page) = &state.settings_page {
         parts.push(format!("settings page {}", cut(page, FIELD_CHARS)));
     }
@@ -474,6 +565,17 @@ fn describe(state: &ViewState) -> String {
         None => parts.push("lead in view".to_owned()),
     }
     parts.join(" · ")
+}
+
+fn open_word(open: bool) -> &'static str {
+    if open { "open" } else { "closed" }
+}
+
+fn tab(name: &str, open: Option<bool>) -> String {
+    match open {
+        Some(open) => format!("{} ({})", or_dash(name), open_word(open)),
+        None => or_dash(name),
+    }
 }
 
 fn or_dash(text: &str) -> String {
@@ -493,6 +595,11 @@ fn render_state(
         return Err(unexpected_reply(PANEL_STATE));
     };
     let mut text = format!("{PANEL_STATE} · rev {}\n{}", ctx.rev, describe(&state));
+    if state.unconfirmed {
+        text.push_str(
+            "\nnot confirmed yet: the window has not handled the last request (it may be minimized); read panel.state again",
+        );
+    }
     if text.len() > STATE_CAP {
         text = cut(&text, STATE_CAP);
     }
@@ -501,6 +608,12 @@ fn render_state(
         "side_item": state.side_item,
         "bottom_tab": state.bottom_tab,
         "right_tab": state.right_tab,
+        "bottom_open": state.bottom_open,
+        "right_open": state.right_open,
+        "browser_open": state.browser_open,
+        "session": state.session,
+        "project": state.project,
+        "confirmed": !state.unconfirmed,
         "route": state.route,
         "settings_page": state.settings_page,
         "focused_head": state.focused_head.map(|head| head.0),
@@ -528,6 +641,18 @@ fn render_changed(event: &Event) -> Option<String> {
             text.push_str(&format!(" · {label} {value}"));
         }
     }
+    for (name, label) in [
+        ("bottom_open", "bottom"),
+        ("right_open", "right"),
+        ("browser_open", "browser"),
+    ] {
+        if let Some(open) = event.payload.get(name).and_then(Value::as_bool) {
+            text.push_str(&format!(" · {label} {}", open_word(open)));
+        }
+    }
+    if let Some(session) = event.payload.get("session").and_then(Value::as_i64) {
+        text.push_str(&format!(" · chat #{session}"));
+    }
     if let Some(head) = event.payload.get("focused_head").and_then(Value::as_i64) {
         text.push_str(&format!(" · head {head}"));
     }
@@ -538,6 +663,11 @@ pub fn changed_payload(state: &ViewState) -> Value {
     json!({
         "layout": state.layout,
         "side_item": state.side_item,
+        "bottom_open": state.bottom_open,
+        "right_open": state.right_open,
+        "browser_open": state.browser_open,
+        "session": state.session,
+        "project": state.project,
         "route": state.route,
         "settings_page": state.settings_page,
         "focused_head": state.focused_head.map(|head| head.0),

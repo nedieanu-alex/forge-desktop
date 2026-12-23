@@ -12,6 +12,7 @@ pub struct EscapeAudit {
     repo: PathBuf,
     trees: BTreeMap<PathBuf, String>,
     git_metadata: String,
+    main_ref: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,7 +24,7 @@ pub struct EscapeReport {
 }
 
 impl EscapeAudit {
-    /// Capture tree oids for `paths` plus the repository's hooks/config fingerprint.
+    /// Capture tree oids for `paths` plus the hooks/config fingerprint; main only with `repo`.
     pub async fn capture(
         git: &Worktrees,
         repo: &Path,
@@ -37,7 +38,19 @@ impl EscapeAudit {
             repo: repo.to_path_buf(),
             trees,
             git_metadata: git.hooks_fingerprint(repo).await?,
+            main_ref: if paths.iter().any(|path| path == repo) {
+                Some(git.main_ref(repo).await?)
+            } else {
+                None
+            },
         })
+    }
+
+    pub fn forget(&mut self, path: &Path) {
+        self.trees.remove(path);
+        if path == self.repo {
+            self.main_ref = None;
+        }
     }
 
     pub async fn compare(&self, git: &Worktrees) -> Result<EscapeReport, GitError> {
@@ -47,9 +60,14 @@ impl EscapeAudit {
                 escaped_paths.push(path.clone());
             }
         }
+        let main_moved = match &self.main_ref {
+            Some(before) => git.main_ref(&self.repo).await? != *before,
+            None => false,
+        };
         Ok(EscapeReport {
             escaped_paths,
-            git_metadata_changed: git.hooks_fingerprint(&self.repo).await? != self.git_metadata,
+            git_metadata_changed: main_moved
+                || git.hooks_fingerprint(&self.repo).await? != self.git_metadata,
         })
     }
 }
@@ -74,7 +92,7 @@ impl Worktrees {
         tree
     }
 
-    /// Fingerprint the shared hooks, info files, worktree config, git config and main branch.
+    /// Fingerprint the shared hooks, info files, worktree config and git config.
     /// Any content, name, addition or removal changes the fingerprint.
     pub async fn hooks_fingerprint(&self, repo: &Path) -> Result<String, GitError> {
         let common = self.common_git_dir(repo).await?;
@@ -119,6 +137,10 @@ impl Worktrees {
             mix(&mut hash, &bytes);
         }
 
+        Ok(format!("{hash:016x}"))
+    }
+
+    async fn main_ref(&self, repo: &Path) -> Result<String, GitError> {
         let main = self
             .runner()
             .raw(
@@ -131,14 +153,11 @@ impl Worktrees {
                 None,
             )
             .await?;
-        mix(&mut hash, b"main-ref");
-        if main.status.success() {
-            mix(&mut hash, &(main.stdout.len() as u64).to_le_bytes());
-            mix(&mut hash, &main.stdout);
+        Ok(if main.status.success() {
+            String::from_utf8_lossy(&main.stdout).into_owned()
         } else {
-            mix(&mut hash, b"absent");
-        }
-        Ok(format!("{hash:016x}"))
+            String::new()
+        })
     }
 }
 

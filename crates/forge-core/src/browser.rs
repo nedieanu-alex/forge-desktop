@@ -171,7 +171,20 @@ pub enum BrowserAccess {
     Full,
 }
 
+pub const WAIT_FOR_MAX_S: u8 = 30;
+
 impl BrowserAccess {
+    pub fn refusal(self) -> &'static str {
+        match self {
+            BrowserAccess::None => {
+                "this turn has no browser tools; carry on without them and tell the user what you needed to see"
+            }
+            BrowserAccess::ReadOnly | BrowserAccess::Full => {
+                "Plan and Ask turns only look at pages; ask the user to switch to Build to click, type or press keys"
+            }
+        }
+    }
+
     /// The one access table, used by the service and by the tool list.
     pub fn allows(self, call: &BrowserCall) -> bool {
         match self {
@@ -485,7 +498,9 @@ pub enum BrowserError {
     #[error("{0}")]
     Refused(String),
     /// The user paused or took over and the wait budget elapsed.
-    #[error("browser control is paused or owned by the user")]
+    #[error(
+        "the user has paused or taken over the browser, so nothing was done; do other work, or ask them to hand it back, before you call again"
+    )]
     Paused,
     #[error("browser use was stopped by the user; do not retry, ask them")]
     Stopped,

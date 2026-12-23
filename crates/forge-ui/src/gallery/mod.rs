@@ -3,6 +3,7 @@
 //! Both walk the same list: a scene is a name, window sizes, themes, a state built from sample
 //! data and a few input steps. Nothing here runs unless one of them asks.
 
+pub(crate) mod assistant;
 mod data;
 pub mod kit_sheet;
 mod player;
@@ -44,6 +45,7 @@ pub const ONE: &[Size] = &[MAIN];
 pub enum Themes {
     Dark,
     Both,
+    Every,
 }
 
 pub struct Scene {
@@ -151,7 +153,12 @@ pub fn jobs() -> Vec<Job> {
                 size,
                 light: false,
             });
-            if scene.themes == Themes::Both && size == MAIN {
+            let light = match scene.themes {
+                Themes::Dark => false,
+                Themes::Both => size == MAIN,
+                Themes::Every => true,
+            };
+            if light {
                 jobs.push(Job {
                     scene,
                     size,

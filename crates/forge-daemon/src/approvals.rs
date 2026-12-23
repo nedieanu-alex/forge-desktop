@@ -138,13 +138,20 @@ impl State {
 pub(crate) struct Approvals {
     state: Mutex<State>,
     watchers: Arc<AtomicUsize>,
+    windows: Arc<AtomicUsize>,
 }
 
-pub(crate) struct WatchGuard(Arc<AtomicUsize>);
+pub(crate) struct WatchGuard {
+    watchers: Arc<AtomicUsize>,
+    windows: Option<Arc<AtomicUsize>>,
+}
 
 impl Drop for WatchGuard {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.watchers.fetch_sub(1, Ordering::SeqCst);
+        if let Some(windows) = &self.windows {
+            windows.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 
@@ -157,7 +164,21 @@ impl Approvals {
 
     pub(crate) fn watch(&self) -> WatchGuard {
         self.watchers.fetch_add(1, Ordering::SeqCst);
-        WatchGuard(Arc::clone(&self.watchers))
+        WatchGuard {
+            watchers: Arc::clone(&self.watchers),
+            windows: None,
+        }
+    }
+
+    pub(crate) fn watch_here(&self) -> WatchGuard {
+        self.windows.fetch_add(1, Ordering::SeqCst);
+        let mut guard = self.watch();
+        guard.windows = Some(Arc::clone(&self.windows));
+        guard
+    }
+
+    pub(crate) fn watched_here(&self) -> bool {
+        self.windows.load(Ordering::SeqCst) > 0
     }
 
     pub(crate) fn watched(&self) -> bool {
@@ -289,7 +310,7 @@ impl Approvals {
             return;
         };
         let text = match crate::surface_wire::answered(&ask.view, Some(answer)) {
-            Ok(outcome) => outcome.text,
+            Ok(outcome) => forge_core::surface::approval::with_undo(&outcome),
             Err(err) => err.to_text(),
         };
         let mut state = self.lock();
@@ -312,10 +333,13 @@ impl Approvals {
         mine.into_iter().map(|unheard| unheard.text).collect()
     }
 
-    pub(crate) fn heard(&self, cap: &McpCap, id: ApprovalId) {
-        self.lock()
+    pub(crate) fn take_unheard(&self, cap: &McpCap, id: ApprovalId) -> Option<String> {
+        let mut state = self.lock();
+        let at = state
             .unheard
-            .retain(|unheard| unheard.id != id || unheard.cap != *cap);
+            .iter()
+            .position(|unheard| unheard.id == id && unheard.cap == *cap)?;
+        state.unheard.remove(at).map(|unheard| unheard.text)
     }
 
     fn rule_refusal(&self, id: ApprovalId) -> Option<String> {
@@ -470,7 +494,7 @@ pub(crate) async fn handle(
         )),
         ApprovalCall::Watch => {
             let sub = connection.next_sub();
-            let guard = shared.approvals.watch();
+            let guard = shared.approvals.watch_here();
             Ok((
                 reply(ApprovalReply::Watching { sub }),
                 Some(PendingStream::Approvals { sub, guard }),

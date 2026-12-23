@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 use forge_core::ProjectId;
 use forge_core::ipc_activity::{ActivityEnd, ProjectActivity};
+use forge_core::ipc_workflow::{RunState, WorkflowSlug};
+use forge_core::surface::workflows::{GateWaitingEvent, RunFinishedEvent};
 
 /// How long a project must stay idle before it counts as finished. A lead's follow-up turn or
 /// the next head starts inside this time and cancels it.
@@ -43,6 +45,15 @@ impl Default for NotifyPrefs {
 pub enum NoticeKind {
     Finished { failed: bool },
     NeedsYou,
+    RunFailed,
+    RunWaiting,
+}
+
+impl NoticeKind {
+    fn is_urgent(self) -> bool {
+        self != NoticeKind::Finished { failed: false }
+            && self != NoticeKind::Finished { failed: true }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +61,7 @@ pub struct Notice {
     pub project: ProjectId,
     pub name: String,
     pub kind: NoticeKind,
+    pub workflow: Option<WorkflowSlug>,
 }
 
 const NAME_CHARS: usize = 32;
@@ -64,19 +76,32 @@ fn short(name: &str) -> String {
 
 impl Notice {
     pub fn title(&self) -> String {
-        let name = short(&self.name);
+        let name = short(
+            self.workflow
+                .as_ref()
+                .map_or(self.name.as_str(), WorkflowSlug::as_str),
+        );
         match self.kind {
+            NoticeKind::RunFailed => format!("{name} failed"),
+            NoticeKind::RunWaiting => format!("{name} waits for you"),
             NoticeKind::NeedsYou => format!("{name} needs you"),
             NoticeKind::Finished { failed: false } => format!("{name} finished"),
             NoticeKind::Finished { failed: true } => format!("{name} failed"),
         }
     }
 
-    pub fn sub(&self) -> &'static str {
+    pub fn sub(&self) -> String {
+        let project = short(&self.name);
         match self.kind {
-            NoticeKind::NeedsYou => "An agent is waiting for an approval or an answer.",
-            NoticeKind::Finished { failed: false } => "The agents there have stopped working.",
-            NoticeKind::Finished { failed: true } => "The last turn there ended with an error.",
+            NoticeKind::NeedsYou => "An agent is waiting for an approval or an answer.".to_owned(),
+            NoticeKind::Finished { failed: false } => {
+                "The agents there have stopped working.".to_owned()
+            }
+            NoticeKind::Finished { failed: true } => {
+                "The last turn there ended with an error.".to_owned()
+            }
+            NoticeKind::RunFailed => format!("An automation in {project} ended with an error."),
+            NoticeKind::RunWaiting => format!("An automation in {project} needs your approval."),
         }
     }
 }
@@ -146,6 +171,7 @@ impl Notifier {
                 project: row.project,
                 name: name.to_owned(),
                 kind: NoticeKind::NeedsYou,
+                workflow: None,
             });
         }
         if row.running > 0 {
@@ -159,6 +185,51 @@ impl Notifier {
                     failed: row.last_end == Some(ActivityEnd::Failed),
                 },
             );
+        }
+    }
+
+    pub fn on_run_ended(&mut self, run: RunFinishedEvent, name: String, prefs: NotifyPrefs) {
+        self.ready.retain(|notice| {
+            notice.kind != NoticeKind::RunWaiting
+                || notice.project != run.project
+                || notice.workflow.as_ref() != Some(&run.workflow)
+        });
+        if matches!(run.state, RunState::Failed | RunState::RolledBack) {
+            self.push_run(
+                run.project,
+                run.workflow,
+                name,
+                NoticeKind::RunFailed,
+                prefs,
+            );
+        }
+    }
+
+    pub fn on_run_waiting(&mut self, gate: GateWaitingEvent, name: String, prefs: NotifyPrefs) {
+        self.push_run(
+            gate.project,
+            gate.workflow,
+            name,
+            NoticeKind::RunWaiting,
+            prefs,
+        );
+    }
+
+    fn push_run(
+        &mut self,
+        project: ProjectId,
+        workflow: WorkflowSlug,
+        name: String,
+        kind: NoticeKind,
+        prefs: NotifyPrefs,
+    ) {
+        if prefs.needs_you {
+            self.ready.push(Notice {
+                project,
+                name,
+                kind,
+                workflow: Some(workflow),
+            });
         }
     }
 
@@ -185,11 +256,12 @@ impl Notifier {
                     kind: NoticeKind::Finished {
                         failed: idle.failed,
                     },
+                    workflow: None,
                 });
             }
         }
         let mut out = std::mem::take(&mut self.ready);
-        out.sort_by_key(|notice| (notice.kind != NoticeKind::NeedsYou, notice.project.0));
+        out.sort_by_key(|notice| (!notice.kind.is_urgent(), notice.project.0));
         out
     }
 

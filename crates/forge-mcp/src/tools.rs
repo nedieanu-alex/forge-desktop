@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 const NOT_ON_BACKEND: &str = "forge_find/read/do/wait are not available on this backend";
 
 /// Default `subagent_wait` budget in seconds.
-pub const DEFAULT_WAIT_BUDGET_S: u32 = 45;
 pub const DEFAULT_MAX_WAIT_S: u32 = 55;
 
 /// A boxed future, so the backend trait stays object safe without an async-trait crate.
@@ -135,11 +134,6 @@ impl ToolError {
     }
 }
 
-/// Clamp one requested wait budget to the configured per-tool ceiling.
-pub fn clamp_wait_budget(requested: Option<u32>, max_wait_s: u32) -> u32 {
-    requested.unwrap_or(DEFAULT_WAIT_BUDGET_S).min(max_wait_s)
-}
-
 /// Build the `tools/list` result from the turn scope. Hydra role choices still come
 /// from the daemon on every call so they cannot drift from the session binding.
 pub async fn tools_list<B: ToolBackend>(backend: &B) -> Result<Value, ToolError> {
@@ -230,47 +224,47 @@ fn subagent_tool_schemas(roles: &[String]) -> Vec<Value> {
     vec![
         json!({
             "name": "subagent_create",
-            "description": "Create a subagent and start its first turn. The pair binding chooses its runner and settings.",
+            "description": "Create a subagent and start its first turn.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
                 "required": ["role", "brief"],
                 "properties": {
                     "role": role_schema,
-                    "brief": {"type": "string", "description": "Complete task brief for the subagent."},
-                    "name": {"type": "string", "description": "Optional short display name."}
+                    "brief": {"type": "string", "description": "All the head knows: it sees none of this conversation. Quote the user's words, then its part, files or branch, what done means, checks. Reviewer: which diff and requirements."},
+                    "name": {"type": "string"}
                 }
             }
         }),
         json!({
             "name": "subagent_wait",
-            "description": "Wait for selected subagents to leave the running state. If it times out, call it again.",
+            "description": "Wait for subagents to settle. Each result comes in full once, later as {id, phase} under `reported`. On timeout call it again.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
-                    "ids": {"type": "array", "items": {"type": "integer"}, "description": "Subagent ids to wait for; omit for all live subagents."},
-                    "mode": {"type": "string", "enum": ["any", "all"], "description": "Return after the first settled subagent or after all settle."},
-                    "budget_s": {"type": "integer", "minimum": 1, "description": "Maximum seconds to wait; capped by the server."}
+                    "ids": {"type": "array", "items": {"type": "integer"}, "description": "Omit for all open ones; a named id returns its full text again."},
+                    "mode": {"type": "string", "enum": ["any", "all"], "description": "First new result, or all settled (default)."},
+                    "budget_s": {"type": "integer", "minimum": 1, "description": "Seconds; default and cap are the server's."}
                 }
             }
         }),
         json!({
             "name": "subagent_send",
-            "description": "Send a message to one subagent, resuming it when it is paused or queueing it while running.",
+            "description": "Send a message to one subagent; it resumes, or gets it after its running turn.",
             "inputSchema": object_schema(&["head", "message"], json!({
                 "head": {"type": "integer", "description": "Subagent id."},
-                "message": {"type": "string", "description": "Message to deliver."}
+                "message": {"type": "string"}
             }))
         }),
         json!({
             "name": "subagent_list",
-            "description": "List this lead's subagents and their current phases.",
+            "description": "List your subagents and their phases.",
             "inputSchema": object_schema(&[], json!({}))
         }),
         json!({
             "name": "subagent_interrupt",
-            "description": "Interrupt a running subagent. Its work so far is committed and it can be resumed with send.",
+            "description": "Interrupt a running subagent. Its work so far is committed; subagent_send resumes it.",
             "inputSchema": object_schema(&["head"], json!({
                 "head": {"type": "integer", "description": "Subagent id."}
             }))
@@ -280,12 +274,12 @@ fn subagent_tool_schemas(roles: &[String]) -> Vec<Value> {
             "description": "Close one settled or interrupted subagent. Unmerged work is kept unless discard is true.",
             "inputSchema": object_schema(&["head"], json!({
                 "head": {"type": "integer", "description": "Subagent id."},
-                "discard": {"type": "boolean", "description": "Delete the unmerged branch instead of keeping it recoverable."}
+                "discard": {"type": "boolean", "description": "Delete the unmerged branch too."}
             }))
         }),
         json!({
             "name": "subagent_merge",
-            "description": "Merge one settled subagent's diff into the lead working tree as uncommitted changes.",
+            "description": "Merge one settled subagent's work into your checkout as uncommitted changes.",
             "inputSchema": object_schema(&["head"], json!({
                 "head": {"type": "integer", "description": "Subagent id."}
             }))
@@ -323,7 +317,7 @@ pub fn head_call_from_tool(
             Ok(HeadCall::Wait(WaitHeads {
                 ids: args.ids,
                 mode: args.mode.unwrap_or(forge_core::hydra::WaitMode::All),
-                budget_s: Some(clamp_wait_budget(args.budget_s, max_wait_s)),
+                budget_s: Some(args.budget_s.unwrap_or(max_wait_s).min(max_wait_s)),
             }))
         }
         "subagent_send" => {

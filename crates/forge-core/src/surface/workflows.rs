@@ -1211,7 +1211,7 @@ fn refused(id: &str, refusal: WorkflowRefusal, input: &Value) -> SurfaceError {
         WorkflowRefusal::Busy { run } => error(
             SurfaceErrorCode::Busy,
             format!("run #{} of \"{slug}\" is still running", run.0),
-            Some(format!("forge_wait(\"{WORKFLOW_RUN_FINISHED}\")")),
+            Some(format!("forge_wait([\"{WORKFLOW_RUN_FINISHED}\"])")),
         ),
         WorkflowRefusal::NoGate { run, waiting } => error(
             SurfaceErrorCode::NotFound,
@@ -1697,7 +1697,7 @@ fn render_draft(reply: Reply, input: &Value, _ctx: &RenderCtx) -> Result<ActOutc
     match reply_of(WORKFLOW_DRAFT, reply)? {
         WorkflowReply::Drafted { card } => Ok(ActOutcome {
             text: format!(
-                "drafting in Planner card #{} · its agent validates and saves the workflow, which stays off until a person turns it on · forge_wait(\"{WORKFLOW_CHANGED}\")",
+                "drafting in Planner card #{} · its agent validates and saves the workflow, which stays off until a person turns it on · forge_wait([\"{WORKFLOW_CHANGED}\"])",
                 card.0
             ),
             data: json!({"card": card.0}),
@@ -1712,7 +1712,7 @@ fn render_start(reply: Reply, input: &Value, _ctx: &RenderCtx) -> Result<ActOutc
     match reply_of(WORKFLOW_START, reply)? {
         WorkflowReply::Started { run } => Ok(ActOutcome {
             text: format!(
-                "run #{} started · forge_wait(\"{WORKFLOW_RUN_FINISHED}\")",
+                "run #{} started · forge_wait([\"{WORKFLOW_RUN_FINISHED}\"])",
                 run.0
             ),
             data: json!({"workflow": slug_text(input), "run": run.0}),
@@ -1727,7 +1727,7 @@ fn render_stop(reply: Reply, input: &Value, _ctx: &RenderCtx) -> Result<ActOutco
     match reply_of(WORKFLOW_STOP, reply)? {
         WorkflowReply::Stopped { run } => Ok(ActOutcome {
             text: format!(
-                "stopping run #{} of \"{}\" · forge_wait(\"{WORKFLOW_RUN_FINISHED}\")",
+                "stopping run #{} of \"{}\" · forge_wait([\"{WORKFLOW_RUN_FINISHED}\"])",
                 run.0,
                 slug_text(input)
             ),

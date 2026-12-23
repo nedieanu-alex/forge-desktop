@@ -36,6 +36,7 @@ use crate::server::Shared;
 pub const STOPPED_BY_RESTART: &str = "Forge restarted while this deep audit was going";
 const STOPPED: &str = "the deep audit was stopped";
 const PACK: &str = "seo";
+const SCORING: &str = "Score your part only:";
 const SPECIALIST_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 const INTERRUPT_WAIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(100);
@@ -1034,8 +1035,15 @@ async fn save(shared: &Shared, record: &DeepRecord) {
     }
 }
 
+fn without_scoring(role: &str) -> String {
+    role.split("\n\n")
+        .filter(|paragraph| !paragraph.trim_start().starts_with(SCORING))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 fn task(job: &Job, part: DeepPart) -> String {
-    let role = job.prompts.get(&part).map_or("", String::as_str);
+    let role = without_scoring(job.prompts.get(&part).map_or("", String::as_str));
     let code = if job.linked {
         "This site is linked to the project you are in; you may read its files."
     } else {
@@ -1047,7 +1055,7 @@ fn task(job: &Job, part: DeepPart) -> String {
          Read a page with forge_read(\"seo.page\", {{\"site\": {site}, \"address\": \"/\", \"view\": \"head|text|images|html\"}}); robots.txt, sitemaps and llms.txt the same way. At most {cap} addresses. Do not use your own web tools or a browser.\n\n\
          Hand in your result once with forge_do(\"seo.deep.submit\", {{\"deep\": {deep}, \"part\": \"{part}\", \"checked\": true, \"pages_checked\": <pages you looked at>, \"summary\": \"...\", \"findings\": [{{\"title\", \"detail\", \"proof\", \"urls\": [addresses on this site], \"severity\": \"high|medium|low\", \"site_wide\": false}}]}}). \
          If your part cannot be checked, send \"checked\": false with a \"reason\". A refused hand-in says what to fix: fix it and send it again. \
-         Do not give a score; Forge works scores out. Change nothing.",
+         Group one fault across pages into one finding. Do not give a score; Forge works scores out. Change nothing.",
         site = job.site.id.0,
         origin = job.site.origin,
         deep = job.record.id.0,

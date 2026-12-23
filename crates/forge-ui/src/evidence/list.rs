@@ -10,6 +10,7 @@ use super::{
 };
 use crate::artifacts::left::ellipsis;
 use crate::drive::mark::{AgentControl, agent_list, scroll_bars};
+use crate::kit::StateDot;
 use crate::settings::kit::{Btn, TextBox, interaction, section_title, soft_fade, state_fill};
 use crate::theme::{Theme, font_medium, font_regular, font_semibold};
 
@@ -17,14 +18,12 @@ pub const ROW_HEIGHT: f32 = 46.0;
 const FOOTER_BASE: f32 = 112.0;
 const FOOTER_ERROR: f32 = 40.0;
 
-pub fn dot_color(theme: &Theme, state: RunState) -> Color32 {
-    let c = theme.colors;
+pub fn state_dot(state: RunState) -> StateDot {
     match state {
-        RunState::Finished => c.ok,
-        RunState::Running => c.text_muted,
-        RunState::Idle => c.dot_idle,
-        RunState::Failed => c.error,
-        RunState::Cancelled => c.warn,
+        RunState::Running => StateDot::Running,
+        RunState::Failed => StateDot::Failed,
+        RunState::Finished => StateDot::Done,
+        RunState::Idle | RunState::Cancelled => StateDot::Idle,
     }
 }
 
@@ -197,15 +196,16 @@ fn investigation_row(
         .rect_filled(rect, CornerRadius::same(theme.radii.r7), fill);
     let left = rect.left() + theme.space.s10;
     let top = rect.top() + theme.space.s8;
-    ui.painter().circle_filled(
-        pos2(left + theme.sizes.chip_dot / 2.0, top + theme.space.s8),
-        theme.sizes.chip_dot / 2.0,
-        dot_color(theme, row.state),
+    let dot = StateDot::size(theme);
+    state_dot(row.state).paint(
+        ui.painter(),
+        pos2(left + dot / 2.0, top + theme.space.s8),
+        theme,
     );
     let kind = kind_label(row.kind);
     let kind_w = crate::theme::text_width(ui.painter(), kind, font_regular(theme.text.chip_small))
         + theme.space.s12;
-    let name_x = left + theme.sizes.chip_dot + theme.space.s6;
+    let name_x = left + dot + theme.space.s6;
     let ink = if on { c.text_strong } else { c.text_2 };
     let galley = ellipsis(
         ui,

@@ -4,6 +4,7 @@ pub mod agent;
 pub mod appearance_toast;
 pub mod approvals;
 pub mod artifacts;
+pub mod assistant;
 pub mod automations;
 pub mod backdrop;
 pub mod browser;

@@ -20,6 +20,7 @@ forge-store.workspace = true
 forge-daemon.workspace = true
 forge-mcp.workspace = true
 forge-ui.workspace = true
+forge-voice.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -37,6 +38,16 @@ forge-browser = { path = "../forge-browser" }
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 rfd.workspace = true
 wry.workspace = true
+
+# The versions wry already brings in; used for the agent browser, which WKWebView has no protocol for.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "NSBitmapImageRep", "NSImage", "NSImageRep", "NSResponder", "NSView", "NSWindow"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSArray", "NSData", "NSDictionary", "NSError", "NSJSONSerialization", "NSKeyValueObserving", "NSObject", "NSProcessInfo", "NSString", "NSThread", "NSURL", "NSURLRequest", "NSURLResponse", "NSValue"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKBackForwardList", "WKBackForwardListItem", "WKContentWorld", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKOpenPanelParameters", "WKPreferences", "WKScriptMessage", "WKScriptMessageHandler", "WKSecurityOrigin", "WKSnapshotConfiguration", "WKUIDelegate", "WKUserContentController", "WKUserScript", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKWindowFeatures"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "=0.1.34"

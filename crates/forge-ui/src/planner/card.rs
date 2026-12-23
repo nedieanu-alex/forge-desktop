@@ -14,6 +14,7 @@ use forge_core::{Event, ProjectId, UnixMs};
 use crate::agent::{PortCommandId, PortOutcome};
 use crate::drive::mark::AgentControl;
 use crate::icons::{self, Icon};
+use crate::kit::StateDot;
 use crate::settings::kit::{Interaction, Tone, face, interaction, paint_face};
 use crate::theme::{Theme, font_medium, font_regular, font_semibold};
 
@@ -342,7 +343,7 @@ fn blocks(
     let right = match (card.column, card.days_left) {
         (Column::Queued, _) => None,
         (Column::Done, Some(days)) if days > 0 => Some(days_left_text(days)),
-        _ => (card.tokens > 0).then(|| tokens_text(card.tokens).into_owned()),
+        _ => (card.tokens > 0).then(|| format!("{} tokens", tokens_text(card.tokens))),
     }
     .map(|text| set(painter, &text, inner, fine(c.text_muted)));
     let room = inner - right.as_ref().map_or(0.0, |right| right.size().x + s.s6);
@@ -386,15 +387,18 @@ pub enum AskKind {
     Plan,
 }
 
-pub fn dot_colour(theme: &Theme, column: Column) -> Color32 {
-    let c = theme.colors;
+pub fn state_dot(column: Column) -> Option<StateDot> {
     match column {
-        Column::Queued => c.text_muted,
-        Column::Running => c.text_2,
-        Column::NeedsYou => c.warn,
-        Column::Review => c.review,
-        Column::Done => c.ok,
+        Column::Queued => Some(StateDot::Idle),
+        Column::Running => Some(StateDot::Running),
+        Column::NeedsYou => Some(StateDot::Waiting),
+        Column::Review => None,
+        Column::Done => Some(StateDot::Done),
     }
+}
+
+pub fn dot_colour(theme: &Theme, column: Column) -> Color32 {
+    state_dot(column).map_or(theme.colors.review, |dot| dot.ink(theme))
 }
 
 pub fn tokens_text(tokens: u64) -> Cow<'static, str> {
@@ -408,8 +412,8 @@ pub fn tokens_text(tokens: u64) -> Cow<'static, str> {
 
 pub fn days_left_text(days: u8) -> String {
     match days {
-        1 => "1 day left".to_owned(),
-        n => format!("{n} days left"),
+        1 => "leaves in 1 day".to_owned(),
+        n => format!("leaves in {n} days"),
     }
 }
 

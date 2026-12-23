@@ -6,6 +6,7 @@ mod ops;
 pub mod tree;
 pub mod watch;
 
+use crate::icons;
 use crate::kit::PopupSolid;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -521,7 +522,7 @@ impl Explorer {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(theme.space.s8);
                 let (refresh_rect, refresh) = ui.allocate_exact_size(
-                    vec2(theme.sizes.icon_small, theme.sizes.icon_small),
+                    vec2(theme.sizes.icon_inline, theme.sizes.icon_inline),
                     Sense::click(),
                 );
                 AgentControl::button("explorer.refresh", "Refresh").attach(ui, &refresh);
@@ -530,19 +531,17 @@ impl Explorer {
                 } else {
                     c.text_muted
                 };
-                paint::circular_arrow(ui, refresh_rect, color, true);
+                icons::REFRESH.paint(ui, refresh_rect, color);
                 if refresh.clicked() {
                     self.refresh();
                 }
                 ui.add_space(theme.space.s4);
-                let plus = ui.add(
-                    egui::Label::new(
-                        RichText::new("+")
-                            .font(font_regular(theme.text.small))
-                            .color(c.text_muted),
-                    )
-                    .sense(Sense::click()),
+                let (plus_rect, plus) = ui.allocate_exact_size(
+                    vec2(theme.sizes.icon_inline, theme.sizes.icon_inline),
+                    Sense::click(),
                 );
+                let color = if plus.hovered() { c.text } else { c.text_muted };
+                icons::PLUS.paint(ui, plus_rect, color);
                 AgentControl::button("explorer.new_file", "New file").attach(ui, &plus);
                 self.header_new_file(&plus);
             });

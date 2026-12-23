@@ -97,6 +97,9 @@ pub struct TitleNav<'a> {
 #[derive(Clone, Copy, Debug)]
 pub struct TitleBarOutput {
     pub rect: Rect,
+    pub logo: Rect,
+    pub logo_clicked: bool,
+    pub tab_clicked: bool,
     pub app_rects: [Rect; 3],
     pub project_button: Rect,
     pub branch_chip: Rect,
@@ -250,12 +253,13 @@ fn segmented_apps(
     theme: &Theme,
     app: &mut AppKind,
     labels: bool,
-) -> ([Rect; 3], f32) {
+) -> ([Rect; 3], f32, bool) {
     let widths = seg_item_widths(ui, theme, &app_labels(), !labels);
     let outer_w = seg_width(theme, &widths);
     let outer = seg_outer(theme, x, center_y, outer_w);
     paint_seg_track(ui, theme, outer);
     let mut rects = [Rect::NOTHING; 3];
+    let mut clicked = false;
     let mut x = outer.left() + theme.sizes.seg_pad;
     for (i, kind) in AppKind::ALL.into_iter().enumerate() {
         let rect = seg_cell(theme, outer, x, widths[i]);
@@ -264,6 +268,7 @@ fn segmented_apps(
         let response = ui.interact(rect, ui.scope_id().with(("app_switch", i)), Sense::click());
         if response.clicked() {
             *app = kind;
+            clicked = true;
         }
         if response.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -286,7 +291,7 @@ fn segmented_apps(
             response.on_hover_text(kind.label());
         }
     }
-    (rects, outer_w)
+    (rects, outer_w, clicked)
 }
 
 struct ProjectMeasure {
@@ -551,12 +556,13 @@ fn mode_switch(
     center_y: f32,
     theme: &Theme,
     mode: &mut LayoutMode,
-) -> ([Rect; 2], f32) {
+) -> ([Rect; 2], f32, bool) {
     let widths = seg_item_widths(ui, theme, &mode_labels(), false);
     let outer_w = seg_width(theme, &widths);
     let outer = seg_outer(theme, x, center_y, outer_w);
     paint_seg_track(ui, theme, outer);
     let mut rects = [Rect::NOTHING; 2];
+    let mut clicked = false;
     let mut x = outer.left() + theme.sizes.seg_pad;
     for i in 0..2 {
         let rect = seg_cell(theme, outer, x, widths[i]);
@@ -585,11 +591,12 @@ fn mode_switch(
         }
         if response.clicked() {
             *mode = item_mode;
+            clicked = true;
         }
         let g = text(ui, MODE_LABELS[i], font_medium(theme.text.button), fg);
         galley_at(ui, rect, rect.center().x - g.size().x / 2.0, g, fg);
     }
-    (rects, outer_w)
+    (rects, outer_w, clicked)
 }
 
 struct BarButton<'a> {
@@ -1311,6 +1318,9 @@ pub fn title_bar_nav(
     let frame = Frame::new().fill(c.bg).inner_margin(Margin::ZERO);
     let mut out = TitleBarOutput {
         rect: Rect::NOTHING,
+        logo: Rect::NOTHING,
+        logo_clicked: false,
+        tab_clicked: false,
         app_rects: [Rect::NOTHING; 3],
         project_button: Rect::NOTHING,
         branch_chip: Rect::NOTHING,
@@ -1360,9 +1370,15 @@ pub fn title_bar_nav(
             let center_y = bar.center().y;
             let logo_rect = Rect::from_min_size(pos2(x, center_y - LOGO / 2.0), vec2(LOGO, LOGO));
             icons::LOGO.paint(ui, logo_rect, c.text_strong);
+            out.logo = logo_rect.expand(theme.space.s4);
+            let logo = ui.interact(out.logo, ui.scope_id().with("title.logo"), Sense::CLICK);
+            AgentControl::button("title.logo", "Forge").attach(ui, &logo);
+            out.logo_clicked = logo.clicked();
             x += LOGO + gap;
-            let (apps, used) = segmented_apps(ui, x, center_y, theme, input.app, !fold.apps);
+            let (apps, used, clicked) =
+                segmented_apps(ui, x, center_y, theme, input.app, !fold.apps);
             out.app_rects = apps;
+            out.tab_clicked = clicked;
             x += used + gap;
             if let (AppKind::Seo, Some(seo)) = (*input.app, nav.seo) {
                 let (rect, used, pick) = seo_site_button(ui, x, center_y, theme, seo);
@@ -1388,8 +1404,9 @@ pub fn title_bar_nav(
                         out.branch_clicked = clicked;
                         x += used + gap;
                     }
-                    let (modes, used) = mode_switch(ui, x, center_y, theme, input.mode);
+                    let (modes, used, clicked) = mode_switch(ui, x, center_y, theme, input.mode);
                     out.mode_rects = modes;
+                    out.tab_clicked |= clicked;
                     x += used + gap;
                 }
             }
@@ -1514,7 +1531,9 @@ pub fn title_bar_nav(
             if drag.drag_started() && !on_control(ui.input(|i| i.pointer.press_origin())) {
                 ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
             }
-            if drag.double_clicked() && !on_control(ui.input(|i| i.pointer.interact_pos())) {
+            let on_logo = |pos: Option<egui::Pos2>| pos.is_some_and(|pos| out.logo.contains(pos));
+            let clicked_at = ui.input(|i| i.pointer.interact_pos());
+            if drag.double_clicked() && !on_control(clicked_at) && !on_logo(clicked_at) {
                 ui.ctx()
                     .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
             }

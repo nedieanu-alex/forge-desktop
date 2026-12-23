@@ -19,11 +19,17 @@ const NO_LEDGER_PCT: u64 = 50;
 
 const TOOLS_LINE: &str = "Forge tools: forge_find(\"words\") lists what you can read and do here, \
 including setting Forge up (Hydra pairs, roles, skills, MCP servers, plugins, settings); \
-forge_read(resource), forge_do(action, input), forge_wait(topics, budget_s), forge_batch(steps). \
+forge_read(resource), forge_do(action, input), forge_wait(topics, session), forge_batch(steps). \
 Ids are integers. Errors say how to fix the call.";
 
 const HIGH_LINE: &str = "Context is high: update the ledger (forge_do(\"session.ledger.patch\", …)), \
 then forge_do(\"session.compact\", {\"then\": \"<next step>\"}) or forge_do(\"session.handoff\", {\"brief\": \"…\"}).";
+
+const HIGH_LINE_READING: &str = "Context is high: update the ledger (forge_do(\"session.ledger.patch\", …)), \
+then forge_do(\"session.compact\", {\"then\": \"<next step>\"}).";
+
+const HIGH_LINE_HEAD: &str = "Context is high: update the ledger (forge_do(\"session.ledger.patch\", …)), \
+then forge_do(\"session.compact\", {}), tell the lead what is done and what is left, and end your turn.";
 
 const NO_LEDGER_LINE: &str =
     "no ledger yet: forge_do(\"session.ledger.patch\", {\"goal\": \"…\", \"next\": \"…\"})";
@@ -38,6 +44,8 @@ pub struct PrimerFacts<'a> {
     pub context: Option<(u64, Option<u64>)>,
     pub compact_at_pct: u8,
     pub ledger: Option<&'a str>,
+    pub is_head: bool,
+    pub tools: bool,
 }
 
 fn clamp_bytes(text: &str, max: usize) -> String {
@@ -92,10 +100,20 @@ pub fn primer(facts: &PrimerFacts<'_>) -> String {
         None => {}
     }
     if high {
-        lines.push(HIGH_LINE.to_owned());
+        lines.push(high_line(facts).to_owned());
     }
-    lines.push(TOOLS_LINE.to_owned());
+    if facts.tools {
+        lines.push(TOOLS_LINE.to_owned());
+    }
     lines.join("\n")
+}
+
+fn high_line(facts: &PrimerFacts<'_>) -> &'static str {
+    match facts.mode {
+        _ if facts.is_head => HIGH_LINE_HEAD,
+        AgentMode::Build => HIGH_LINE,
+        AgentMode::Plan | AgentMode::Ask => HIGH_LINE_READING,
+    }
 }
 
 fn skills_tail(left: usize) -> String {

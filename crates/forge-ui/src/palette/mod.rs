@@ -139,6 +139,7 @@ pub struct Palette {
     plugins: plugins::PluginCommands,
     symbols: symbols::Search,
     title_search: Option<Rect>,
+    drop: f32,
 }
 
 fn goto_target(query: &str) -> Option<Option<(u32, u32)>> {
@@ -210,6 +211,10 @@ impl Palette {
     /// on press and let the release reopen it empty.
     pub fn set_title_search(&mut self, rect: Rect) {
         self.title_search = Some(rect);
+    }
+
+    pub fn set_drop(&mut self, drop: f32) {
+        self.drop = drop;
     }
 
     pub fn query(&self) -> &str {

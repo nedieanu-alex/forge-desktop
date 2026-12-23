@@ -51,7 +51,7 @@ const INDEX_TICK: Duration = Duration::from_secs(60);
 pub(crate) struct Shared {
     pub(crate) hub: Arc<EventHub>,
     pub(crate) turns: TurnService,
-    heads: forge_hydra::HeadService,
+    pub(crate) heads: forge_hydra::HeadService,
     pub(crate) caps: Arc<McpCaps>,
     pub(crate) repo: RepoService,
     pub(crate) terminals: Terminals,
@@ -59,6 +59,7 @@ pub(crate) struct Shared {
     pub(crate) browser: BrowserServices,
     pub(crate) ui: Arc<crate::ui_wire::UiHosts>,
     pub(crate) view: crate::view_wire::ViewSlot,
+    pub(crate) assistant_open: tokio::sync::Mutex<()>,
     pub(crate) approvals: Arc<crate::approvals::Approvals>,
     pub(crate) approval_wait: Duration,
     pub(crate) store: Arc<dyn Store>,
@@ -81,6 +82,7 @@ pub(crate) struct Shared {
     pub(crate) updates: crate::updates::UpdateSlot,
     pub(crate) update_test: Option<crate::UpdateTest>,
     pub(crate) autostart: Option<Arc<dyn forge_paths::autostart::Autostart>>,
+    pub(crate) pc: crate::pc_wire::PcSlot,
     model_lists_online: bool,
     token: Token,
     started_at_ms: i64,
@@ -222,7 +224,7 @@ pub async fn serve_locked(
     turns.configure_lead_mcp(LeadMcp {
         exe,
         data_dir: config.data.root().to_path_buf(),
-        max_wait_s: 55,
+        max_wait_s: crate::turns::MAX_WAIT_S,
     });
     turns.configure_ui_access_env(config.ui_access_env.clone(), config.ui_forge_root.clone());
     turns.close_open_turns().await?;
@@ -239,6 +241,7 @@ pub async fn serve_locked(
             config.data.clone(),
         )),
     );
+    turns.on_checkout_turn(heads.checkout_hook());
     let repo = RepoService::new(repo_git, turns.clone());
     let terminals = Terminals::new(config.busy.clone(), Arc::clone(&hub));
     let index_auto = read_auto_config(&store).await;
@@ -305,8 +308,10 @@ pub async fn serve_locked(
         browser,
         ui: Arc::default(),
         view: crate::view_wire::ViewSlot::default(),
+        assistant_open: tokio::sync::Mutex::default(),
         approvals,
         autostart: config.autostart.clone(),
+        pc: crate::pc_wire::PcSlot::new(config.pc.clone()),
         approval_wait: config
             .approval_wait
             .min(crate::surface_wire::wait_budget(u32::MAX)),
@@ -941,6 +946,7 @@ pub(crate) async fn handle_request(
                 shared.browser.end_session(project, session).await;
             }
             shared.index_router.end_session(session);
+            crate::pc_wire::end_session(shared, session).await;
             Ok((Reply::SessionDeleted, None))
         }
         Request::Engines => Ok((engines_reply(shared).await, None)),
@@ -1153,9 +1159,10 @@ pub(crate) async fn handle_request(
                     before,
                     turns,
                     full_turn,
+                    from,
                 } => {
-                    crate::transcript_wire::transcript(shared, session, before, turns, full_turn)
-                        .await
+                    let part = full_turn.map(|n| (n, from.unwrap_or(0)));
+                    crate::transcript_wire::transcript(shared, session, before, turns, part).await
                 }
                 SessionCall::Context { session } => {
                     crate::ledger_wire::context(shared, session).await
@@ -1224,6 +1231,12 @@ pub(crate) async fn handle_request(
                     question_id,
                 } => crate::question_wire::skip(shared, session, question_id).await,
                 SessionCall::Retry { session } => crate::retry_wire::call(shared, session).await,
+                SessionCall::Assistant { project } => {
+                    crate::assistant_wire::view(shared, project).await
+                }
+                SessionCall::AssistantOpen { project } => {
+                    crate::assistant_wire::open(shared, project).await
+                }
             }?;
             Ok((reply, None))
         }
@@ -1251,6 +1264,7 @@ pub(crate) async fn handle_request(
                 EditorCall::File { project, op } => {
                     crate::editor_wire::file(shared, project, op).await
                 }
+                EditorCall::Saved { project } => crate::editor_wire::saved(shared, project).await,
             }?;
             Ok((reply, None))
         }
@@ -1307,6 +1321,11 @@ pub(crate) async fn handle_request(
                 Box::pin(crate::approvals::allow_waiting(shared, connection, rule)).await;
             }
             Ok((reply, None))
+        }
+        Request::Pc { call } => {
+            crate::pc_wire::handle(shared, crate::surface_wire::current_actor(), call)
+                .await
+                .map(|reply| (reply, None))
         }
         Request::View { call } => crate::view_wire::handle(shared, connection.id(), call)
             .await

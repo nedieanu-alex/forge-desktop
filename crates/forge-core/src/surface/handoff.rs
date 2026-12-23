@@ -275,7 +275,7 @@ fn bind_fork(input: &Value, ctx: &BindCtx) -> Result<Request, SurfaceError> {
 }
 
 fn watch_line(session: i64) -> String {
-    format!("watch: forge_wait([\"{SESSION_TURN_ENDED}\"], 55, session={session})")
+    format!("watch: forge_wait([\"{SESSION_TURN_ENDED}\"], session={session})")
 }
 
 fn title_part(input: &Value) -> String {

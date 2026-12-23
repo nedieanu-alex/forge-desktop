@@ -26,8 +26,11 @@ use crate::steps::StepLog;
 use crate::tab::{Subscriber, TabHandle, frame_push, lock};
 use crate::views::{self, ViewHost};
 
-pub const BROWSER_OFF: &str = "browser tools are disabled for this project";
-const PAUSED_BUDGET: Duration = Duration::from_secs(45);
+pub const BROWSER_OFF: &str = "the browser is turned off for this project and only the user can turn it on; tell them what you needed it for";
+pub const PAUSED_BUDGET: Duration = Duration::from_secs(45);
+pub const CALL_BUDGET: Duration = Duration::from_secs(50);
+const NOT_STARTED: &str = "the browser was busy for too long, so this call was not started; call again, one browser call at a time";
+const NOT_FINISHED: &str = "the call took too long and was stopped; part of it may have happened, so check with browser_snapshot before you repeat it";
 const SETTLE_QUIET: Duration = Duration::from_millis(500);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const VIEW_STEPS: usize = 200;
@@ -67,6 +70,7 @@ pub struct BrowserServiceConfig {
     pub project_root: PathBuf,
     /// How long an agent call waits while paused or user-controlled.
     pub pause_budget: Duration,
+    pub call_budget: Duration,
     /// Quiet period after mutating actions.
     pub settle_quiet: Duration,
     /// How long an empty host stays alive.
@@ -87,6 +91,7 @@ impl BrowserServiceConfig {
             project,
             project_root: project_root.into(),
             pause_budget: PAUSED_BUDGET,
+            call_budget: CALL_BUDGET,
             settle_quiet: SETTLE_QUIET,
             idle_timeout: IDLE_TIMEOUT,
             tab_base: 0,
@@ -101,6 +106,11 @@ impl BrowserServiceConfig {
 
     pub fn with_pause_budget(mut self, budget: Duration) -> Self {
         self.pause_budget = budget;
+        self
+    }
+
+    pub fn with_call_budget(mut self, budget: Duration) -> Self {
+        self.call_budget = budget;
         self
     }
 
@@ -603,6 +613,7 @@ impl BrowserService {
     }
 
     pub async fn call(&self, who: Caller, call: BrowserCall) -> Result<BrowserReply, BrowserError> {
+        let finish_by = Instant::now() + self.inner.config.call_budget;
         self.inner.check_running()?;
         let Caller::Agent { session, access } = who;
         if call == BrowserCall::Close && access.allows(&call) {
@@ -612,22 +623,29 @@ impl BrowserService {
             return Err(BrowserError::NoWindow);
         }
         if !lock(&self.inner.state).enabled {
-            return Err(BrowserError::Refused(
-                "browser tools are disabled for this project".into(),
-            ));
+            return Err(BrowserError::Refused(BROWSER_OFF.into()));
         }
         if !access.allows(&call) {
-            return Err(BrowserError::Refused(
-                "browser access does not permit this call".into(),
-            ));
+            return Err(BrowserError::Refused(access.refusal().into()));
         }
         self.inner.check_reopen(session, &call)?;
         let tab = self.inner.ensure_agent_tab(session).await?;
         let _action = tab.action_lock.lock().await;
         let (tool, what) = describe(&call);
         let work = async {
-            self.inner.wait_for_agent_control(&tab).await?;
-            self.inner.perform_call(&tab, call).await
+            self.inner.wait_for_agent_control(&tab, finish_by).await?;
+            if Instant::now() >= finish_by {
+                return Err(BrowserError::Refused(NOT_STARTED.into()));
+            }
+            let work = self.inner.perform_call(&tab, call);
+            let done = tokio::time::timeout_at(finish_by.into(), work).await;
+            let touch = lock(&tab.state).device.spec().touch;
+            crate::actions::release_held(tab.cdp.as_ref(), &tab.cdp_session, &tab.held, touch)
+                .await;
+            done.unwrap_or_else(|_| {
+                ServiceInner::invalidate_refs(&tab);
+                Err(BrowserError::Refused(NOT_FINISHED.into()))
+            })
         };
         let result = tokio::select! {
             biased;
@@ -671,9 +689,7 @@ impl BrowserService {
             BrowserCall::Screenshot { full_page: false },
         ];
         if !access.allows(&navigate) || !observe.iter().all(|call| access.allows(call)) {
-            return Err(BrowserError::Refused(
-                "browser access does not permit this call".into(),
-            ));
+            return Err(BrowserError::Refused(access.refusal().into()));
         }
         if !policy::top_level_url_allowed(&url) {
             return Err(BrowserError::Refused(
@@ -685,7 +701,8 @@ impl BrowserService {
         let _action = tab.action_lock.lock().await;
         let what = url.as_str().to_owned();
         let work = async {
-            self.inner.wait_for_agent_control(&tab).await?;
+            let give_up = Instant::now() + self.inner.config.pause_budget;
+            self.inner.wait_for_agent_control(&tab, give_up).await?;
             self.inner.capture(&tab, &url, device).await
         };
         let result = tokio::select! {
@@ -1092,14 +1109,18 @@ impl ServiceInner {
         lock(&self.state).tabs.insert(tab_id, tab.clone());
         tracing::info!(target: "forge::browser", tab = tab_id.0, target = %tab.target_id, "web view attached as a browser tab");
         if let Some(url) = initial_url {
-            crate::actions::navigate(
+            let opened = crate::actions::navigate(
                 cdp.as_ref(),
                 &tab.cdp_session,
                 url.as_str(),
                 self.config.settle_quiet,
             )
-            .await?;
-            lock(&tab.state).url = url.as_str().to_owned();
+            .await;
+            let mut state = lock(&tab.state);
+            state.url = url.as_str().to_owned();
+            if let Err(error) = opened {
+                state.push_console("error", format!("the page did not open: {error}"));
+            }
         }
         Ok(tab)
     }
@@ -1169,8 +1190,12 @@ impl ServiceInner {
         Ok(())
     }
 
-    async fn wait_for_agent_control(&self, tab: &Arc<TabHandle>) -> Result<(), BrowserError> {
-        let started = Instant::now();
+    async fn wait_for_agent_control(
+        &self,
+        tab: &Arc<TabHandle>,
+        finish_by: Instant,
+    ) -> Result<(), BrowserError> {
+        let give_up = finish_by.min(Instant::now() + self.config.pause_budget);
         loop {
             let notified = tab.control_notify.notified();
             let control = lock(&tab.state).control;
@@ -1178,11 +1203,10 @@ impl ServiceInner {
                 Control::Agent => return Ok(()),
                 Control::Stopped => return Err(BrowserError::Stopped),
                 Control::Paused | Control::User => {
-                    let elapsed = started.elapsed();
-                    if elapsed >= self.config.pause_budget {
+                    let remaining = give_up.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
                         return Err(BrowserError::Paused);
                     }
-                    let remaining = self.config.pause_budget - elapsed;
                     // Notification is the fast path; the short timeout is a deliberate
                     // fallback so a control change can never be missed by a registration race.
                     let _ =
@@ -1275,6 +1299,7 @@ impl ServiceInner {
                     cdp,
                     &tab.cdp_session,
                     &target_state,
+                    &tab.held,
                     touch,
                     self.config.settle_quiet,
                 )
@@ -1297,6 +1322,7 @@ impl ServiceInner {
                     cdp,
                     &tab.cdp_session,
                     &target_state,
+                    &tab.held,
                     &text,
                     submit,
                     touch,
@@ -1867,6 +1893,14 @@ impl ServiceInner {
                     None
                 };
                 let row = {
+                    let status = params
+                        .get("status")
+                        .and_then(serde_json::Value::as_u64)
+                        .and_then(|status| u16::try_from(status).ok());
+                    let measured = params
+                        .get("durationMs")
+                        .and_then(serde_json::Value::as_u64)
+                        .and_then(|ms| u32::try_from(ms).ok());
                     let mut state = lock(&tab.state);
                     state.pending_network.remove(request_id).map(|pending| {
                         let seq = state.next_network_seq();
@@ -1875,10 +1909,12 @@ impl ServiceInner {
                             at_ms: now_ms(),
                             method: pending.method,
                             url: pending.url,
-                            status: pending.status,
+                            status: pending.status.or(status),
                             error,
                             kind: pending.kind,
-                            ms: u32::try_from((now_ms() - pending.started_ms).max(0)).ok(),
+                            ms: measured.or_else(|| {
+                                u32::try_from((now_ms() - pending.started_ms).max(0)).ok()
+                            }),
                             size,
                         }
                     })

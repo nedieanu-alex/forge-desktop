@@ -835,7 +835,7 @@ impl ScmPanel {
     fn show_title(&mut self, ui: &mut Ui, theme: &Theme) {
         let branch = self.branch_label();
         ui.horizontal(|ui| {
-            ui.set_height(theme.sizes.title_bar - theme.sizes.panel_pad - theme.space.s8 * 2.0);
+            ui.set_height(theme.sizes.small_btn);
             ui.add_space(theme.space.s4);
             ui.label(
                 RichText::new("Source control")
@@ -1018,8 +1018,11 @@ impl ScmPanel {
                 .selected(on)
                 .attach(ui, &response);
             if on {
-                ui.painter()
-                    .rect_filled(cell, CornerRadius::same(theme.radii.r6), c.selected);
+                ui.painter().rect_filled(
+                    cell,
+                    CornerRadius::same(theme.radii.r6),
+                    theme.segment_fill(c.bg),
+                );
             } else if response.hovered() {
                 ui.painter()
                     .rect_filled(cell, CornerRadius::same(theme.radii.r6), c.hover);

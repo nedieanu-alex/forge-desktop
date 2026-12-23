@@ -73,6 +73,37 @@ pub struct ComposerOutput {
     pub context: Option<context::ContextAsk>,
 }
 
+pub const CHAT_HINT: &str = "Describe the change… @ file";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Host {
+    Chat,
+    Assistant,
+}
+
+impl Host {
+    fn hint(self) -> &'static str {
+        match self {
+            Host::Chat => CHAT_HINT,
+            Host::Assistant => crate::assistant::HINT,
+        }
+    }
+
+    fn slot(self, slot: Option<StatusSlot>) -> Option<StatusSlot> {
+        if self == Host::Chat {
+            return slot;
+        }
+        match slot? {
+            StatusSlot::Running { .. } | StatusSlot::Error(_) => None,
+            StatusSlot::QueueHeld { count, .. } => {
+                Some(StatusSlot::QueueHeld { count, error: None })
+            }
+            StatusSlot::Hydra { text, .. } => Some(StatusSlot::Hydra { text, error: None }),
+            other => Some(other),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GoalRequest {
     Open,
@@ -289,14 +320,11 @@ fn queue_rows(ui: &mut Ui, theme: &Theme, session_ui: &mut SessionUi, output: &m
             c.text_2,
         );
         let pencil = if edit.hovered() { c.text } else { c.text_muted };
-        let pen = edit_rect.center();
-        ui.painter().line_segment(
-            [pen + vec2(-4.0, 4.0), pen + vec2(4.0, -4.0)],
-            Stroke::new(1.5, pencil),
-        );
-        ui.painter().line_segment(
-            [pen + vec2(-5.0, 5.0), pen + vec2(-3.0, 5.0)],
-            Stroke::new(1.0, pencil),
+        let side = theme.sizes.icon_inline;
+        crate::icons::PENCIL.paint(
+            ui,
+            egui::Rect::from_center_size(edit_rect.center(), vec2(side, side)),
+            pencil,
         );
         ui.painter().text(
             remove_rect.center(),
@@ -857,6 +885,11 @@ fn mode_segment(
     compact: bool,
 ) {
     let c = theme.colors;
+    let on_fill = if theme.dark {
+        c.border_strong
+    } else {
+        theme.segment_fill(c.seg_bg)
+    };
     let segment_button = |ui: &mut Ui, label: &str, active: bool| {
         let text = RichText::new(label)
             .font(if active {
@@ -867,7 +900,7 @@ fn mode_segment(
             .color(if active { c.text_strong } else { c.text_muted });
         let button = egui::Button::new(text)
             .fill(if active {
-                c.border_strong
+                on_fill
             } else {
                 Color32::TRANSPARENT
             })
@@ -1043,6 +1076,13 @@ fn link_slot_row(ui: &mut Ui, theme: &Theme, link: LinkRow, output: &mut Compose
     ui.add_space(theme.space.s6);
 }
 
+pub(crate) fn working_time(seconds: u64) -> String {
+    match seconds {
+        0..=59 => format!("{seconds} s"),
+        _ => crate::heads::model::age_label(seconds.saturating_mul(1000) as i64),
+    }
+}
+
 fn status_slot_row(ui: &mut Ui, theme: &Theme, slot: &StatusSlot, output: &mut ComposerOutput) {
     let c = theme.colors;
     let (dot, text, colour) = match slot {
@@ -1051,7 +1091,7 @@ fn status_slot_row(ui: &mut Ui, theme: &Theme, slot: &StatusSlot, output: &mut C
         StatusSlot::Goal(goal) => return goal_slot_row(ui, theme, goal, output),
         StatusSlot::PlanWaiting => (
             c.warn,
-            "Plan ready — approve it in the transcript".to_owned(),
+            "Plan ready — approve it in the chat".to_owned(),
             c.text_2,
         ),
         StatusSlot::Running {
@@ -1060,8 +1100,9 @@ fn status_slot_row(ui: &mut Ui, theme: &Theme, slot: &StatusSlot, output: &mut C
         } => (
             c.ok,
             format!(
-                "Working · {seconds} s · {tool_calls} tool call{}",
-                if *tool_calls == 1 { "" } else { "s" }
+                "Working · {} · {}",
+                working_time(*seconds),
+                crate::copy::plural(*tool_calls, "tool call", "tool calls")
             ),
             c.text_2,
         ),
@@ -1400,6 +1441,39 @@ pub fn show_composer(
     any_installed: bool,
     focus: bool,
     heads: Option<&HeadsModel>,
+    approvals: Option<&mut ApprovalsState>,
+) -> ComposerOutput {
+    show_composer_hinted(
+        ui,
+        Host::Chat,
+        theme,
+        row,
+        session_ui,
+        engines,
+        model_updates,
+        lists,
+        pairs,
+        any_installed,
+        focus,
+        heads,
+        approvals,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn show_composer_hinted(
+    ui: &mut Ui,
+    host: Host,
+    theme: &Theme,
+    row: &SessionRow,
+    session_ui: &mut SessionUi,
+    engines: &[EngineInfo],
+    model_updates: bool,
+    lists: &AgentLists,
+    pairs: &PairBook,
+    any_installed: bool,
+    focus: bool,
+    heads: Option<&HeadsModel>,
     mut approvals: Option<&mut ApprovalsState>,
 ) -> ComposerOutput {
     let c = theme.colors;
@@ -1445,6 +1519,7 @@ pub fn show_composer(
             Some(goal @ StatusSlot::Goal(_)) => Some(goal),
             other => hydra.or(other),
         };
+        let slot = host.slot(slot);
         if session_ui.running_since_ms.is_some() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs(1));
@@ -1544,8 +1619,9 @@ pub fn show_composer(
                 let input_font = font_regular(theme.text.base);
                 let (base_height, max_height, row_height) = input_heights(ui, &input_font, c.text);
                 let text_edit = egui::TextEdit::multiline(&mut session_ui.draft)
+                    .id(egui::Id::unique(("composer.field", row.session.id)))
                     .desired_rows(2)
-                    .hint_text(RichText::new("Describe the change… @ file").color(c.text_disabled))
+                    .hint_text(RichText::new(host.hint()).color(c.text_disabled))
                     .frame(egui::Frame::NONE)
                     .margin(INPUT_MARGIN)
                     .return_key(egui::KeyboardShortcut::new(
@@ -1603,7 +1679,7 @@ pub fn show_composer(
                 if let Some(assist::Picked::Forge(command)) = forge_pick {
                     run_forge_command(command, row, engines, &mut settings, &mut output);
                 }
-                AgentControl::text_input("composer.input", "Describe the change… @ file")
+                AgentControl::text_input("composer.input", host.hint())
                     .enabled(any_installed, NO_ENGINE_REASON)
                     .attach(ui, &response);
                 if focus {
@@ -1828,7 +1904,7 @@ pub fn show_composer(
                             egui::Align2::CENTER_CENTER,
                             if running { "■" } else { "↑" },
                             font_semibold(theme.text.small),
-                            c.primary_text,
+                            theme.send_ink(can_send),
                         );
                         if send.clicked() && can_send {
                             if running {

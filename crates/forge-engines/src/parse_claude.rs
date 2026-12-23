@@ -8,16 +8,15 @@
 //!   final events, `tool_use` blocks become tool call starts.
 //! - `user` lines carry `tool_result` blocks, the tool call ends.
 //! - `rate_limit_event` carries plan utilization windows.
-//! - `result` carries cumulative usage and exact `total_cost_usd`.
+//! - `result` carries cumulative usage, exact `total_cost_usd` and, per model, the context
+//!   window the engine really used (`modelUsage.<model>.contextWindow`).
 
-use forge_core::agent::ModelId;
 use forge_core::engine::{
     EngineErrorKind, EngineEvent, EngineKind, EngineSessionId, PlanUsage, PlanWindow, ResumeToken,
     TokenUsage, ToolSummary,
 };
 use serde_json::Value;
 
-use crate::models::context_window;
 use crate::stream_parser::{ParseError, StreamParser};
 
 fn context_tokens(usage: &Value) -> Option<u64> {
@@ -30,14 +29,44 @@ fn context_tokens(usage: &Value) -> Option<u64> {
     )
 }
 
-/// Parser for one Claude Code NDJSON stream. Every line is self-describing, so it keeps
-/// no state between lines.
+/// Parser for one Claude Code NDJSON stream.
 #[derive(Debug, Default)]
-pub struct ClaudeParser;
+pub struct ClaudeParser {
+    models: Vec<String>,
+    context: Option<u64>,
+}
 
 impl ClaudeParser {
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+
+    fn reported_window(&self, result: &Value) -> Option<u64> {
+        let usage = result.get("modelUsage")?.as_object()?;
+        let window = |entry: &Value| {
+            entry
+                .get("contextWindow")
+                .and_then(Value::as_u64)
+                .filter(|window| *window > 0)
+        };
+        let named = self
+            .models
+            .iter()
+            .rev()
+            .find_map(|model| usage.get(model))
+            .or_else(|| {
+                self.models.iter().rev().find_map(|model| {
+                    usage
+                        .iter()
+                        .find(|(key, _)| key.split('[').next() == Some(model.as_str()))
+                        .map(|(_, entry)| entry)
+                })
+            });
+        match named {
+            Some(entry) => window(entry),
+            None if usage.len() == 1 => usage.values().next().and_then(window),
+            None => None,
+        }
     }
 }
 
@@ -103,6 +132,12 @@ impl StreamParser for ClaudeParser {
                 let subtype = v.get("subtype").and_then(Value::as_str).unwrap_or("");
                 if subtype == "init" {
                     let session_id = required_str(&v, "session_id")?;
+                    self.models = v
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        .into_iter()
+                        .collect();
                     out.push(EngineEvent::SessionStarted {
                         engine: EngineKind::Claude,
                         session_id: EngineSessionId::new(session_id),
@@ -183,14 +218,19 @@ impl StreamParser for ClaudeParser {
                     }
                 }
                 if let Some(tokens) = message.get("usage").and_then(context_tokens) {
-                    let model = message
-                        .get("model")
-                        .and_then(Value::as_str)
-                        .and_then(|m| ModelId::try_from(m).ok());
-                    out.push(EngineEvent::ContextUsed {
-                        tokens,
-                        window: context_window(EngineKind::Claude, model.as_ref()).map(u64::from),
-                    });
+                    let own = v.get("parent_tool_use_id").is_none_or(Value::is_null);
+                    if own {
+                        out.push(EngineEvent::ContextUsed {
+                            tokens,
+                            window: None,
+                        });
+                        self.context = Some(tokens);
+                        if let Some(model) = message.get("model").and_then(Value::as_str)
+                            && !self.models.iter().any(|known| known == model)
+                        {
+                            self.models.insert(0, model.to_owned());
+                        }
+                    }
                 }
             }
             "user" => {
@@ -253,6 +293,12 @@ impl StreamParser for ClaudeParser {
             }
             "result" => {
                 let usage = required_obj(&v, "usage")?;
+                if let (Some(tokens), Some(window)) = (self.context, self.reported_window(&v)) {
+                    out.push(EngineEvent::ContextUsed {
+                        tokens,
+                        window: Some(window),
+                    });
+                }
                 // Float dollars to integer microdollars; rounding absorbs binary
                 // representation error (0.003844 * 1e6 is 3843.9999…). Negative or
                 // non-finite costs are not a cost.

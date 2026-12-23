@@ -14,7 +14,7 @@ use forge_core::surface::evidence::{
 };
 use forge_core::{SessionId, now_ms};
 
-use super::list::dot_color;
+use super::list::state_dot;
 use super::{
     BUILD_NOTE, BUILD_SELECTED, Do, ERROR_CAP, EvidenceState, FindingForm, ItemView, MEASURED_NOTE,
     MEASURED_TITLE, NO_CAPTURES, NO_FINDINGS, NO_NOTES, NO_PROJECT, NO_RUNS, NOTE_CAP,
@@ -90,7 +90,7 @@ pub fn show(ui: &mut Ui, state: &mut EvidenceState, theme: &Theme) -> Vec<Do> {
     header(ui, state, theme, &row, &mut todo);
     banners(ui, state, theme, &row);
     tabs(ui, state, theme, &mut todo);
-    let body_h = (ui.available_height() - FOOTER_HEIGHT).max(theme.sizes.button);
+    let body_h = (ui.available_height() - FOOTER_HEIGHT - theme.space.s10).max(theme.sizes.button);
     kit::soft_fade(ui, theme);
     let view = state.view.take();
     let mut heights = std::mem::take(&mut state.heights);
@@ -166,10 +166,7 @@ fn header(
                 );
                 Chip::new(&format!("{} \u{b7} {}", kind_label(row.kind), row.kind_why))
                     .show(ui, theme);
-                let dot = theme.sizes.chip_dot;
-                let (rect, _) = ui.allocate_exact_size(vec2(dot, dot), Sense::hover());
-                ui.painter()
-                    .circle_filled(rect.center(), dot / 2.0, dot_color(theme, row.state));
+                state_dot(row.state).show(ui, theme);
                 ui.label(
                     RichText::new(state_label(row.state))
                         .font(font_regular(theme.text.meta))
@@ -1159,4 +1156,5 @@ fn footer(ui: &mut Ui, state: &EvidenceState, theme: &Theme, todo: &mut Vec<Do>)
         }
     });
     ui.advance_cursor_after_rect(bar);
+    ui.add_space(theme.space.s10);
 }

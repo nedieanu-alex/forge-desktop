@@ -33,7 +33,7 @@ fn route_item(route: Route) -> Option<RailItem> {
         Route::Artifacts => Some(RailItem::Artifacts),
         Route::Evidence => Some(RailItem::Evidence),
         Route::Settings => Some(RailItem::Settings),
-        Route::Main | Route::KitSheet => None,
+        Route::Main | Route::Assistant | Route::KitSheet | Route::ShapeSheet => None,
     }
 }
 
@@ -155,6 +155,7 @@ impl Shell {
         if let Some(item) = rail::show_rail(&mut rail_ui, &theme, self.rail_active(), ring) {
             self.apply_rail(item);
         }
+        self.sync_assistant(ui.ctx());
         if self.usage.open {
             let button = rail::layout(&theme, rail_rect)[7].1;
             let anchor = pos2(rail_rect.right() + gap, rail_rect.bottom() - gap);

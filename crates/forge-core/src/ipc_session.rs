@@ -1,11 +1,33 @@
 use serde::{Deserialize, Serialize};
 
-use crate::acp::AgentId;
-use crate::agent::{AgentMode, EffortLevel, ModelId, SessionRow, TurnId};
+use crate::acp::{AcpSelection, AgentId};
+use crate::agent::{AgentMode, EffortLevel, ModelId, SessionRow, SessionSettings, TurnId};
 use crate::engine::{EngineKind, TurnEnd};
 use crate::hydra::RecipeId;
+use crate::ipc::EngineInfo;
 use crate::ledger::{LedgerPatch, LedgerView};
-use crate::{SessionId, UnixMs};
+use crate::{ProjectId, SessionId, UnixMs};
+
+pub const ASSISTANT_TITLE: &str = "Forge assistant";
+
+pub fn assistant_settings(engines: &[EngineInfo]) -> SessionSettings {
+    let mut settings = SessionSettings::default();
+    let mut installed = engines.iter().filter(|engine| engine.installed);
+    if installed
+        .clone()
+        .any(|engine| engine.kind == settings.engine)
+    {
+        return settings;
+    }
+    if let Some(engine) = installed.next() {
+        settings.engine = engine.kind;
+        settings.acp = engine
+            .acp
+            .as_ref()
+            .map(|acp| AcpSelection::new(acp.agent.clone()));
+    }
+    settings
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "session_op", rename_all = "snake_case")]
@@ -15,6 +37,8 @@ pub enum SessionCall {
         before: Option<u32>,
         turns: u8,
         full_turn: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<u32>,
     },
     Context {
         session: SessionId,
@@ -81,6 +105,12 @@ pub enum SessionCall {
     Retry {
         session: SessionId,
     },
+    Assistant {
+        project: ProjectId,
+    },
+    AssistantOpen {
+        project: ProjectId,
+    },
 }
 
 /// What `session.configure` changes; `None` keeps the session's current value.
@@ -136,6 +166,8 @@ pub struct TranscriptTurn {
     pub engine: String,
     pub prompt: String,
     pub answer: String,
+    #[serde(default)]
+    pub answer_chars: u32,
     pub tools: Vec<ToolTally>,
     pub outcome: Option<TurnEnd>,
     pub input_tokens: Option<u64>,
@@ -186,6 +218,28 @@ pub struct ContextView {
     pub ledger_rev: Option<u64>,
     pub compact_at_pct: u8,
     pub compact_pending: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssistantView {
+    #[serde(default)]
+    pub session: Option<SessionId>,
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub work: Vec<AssistantWork>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssistantWork {
+    pub session: SessionId,
+    pub project: ProjectId,
+    pub title: String,
+    pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<TurnEnd>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_ms: Option<UnixMs>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
@@ -240,5 +294,7 @@ pub enum SessionReply {
     Retried {
         turn: TurnId,
     },
+    Assistant(AssistantView),
+    AssistantOpened(Box<SessionRow>),
     Refused(SessionError),
 }

@@ -126,7 +126,7 @@ pub fn delegate_summary(input: &str) -> Option<String> {
     Some(line.chars().take(SUMMARY_CHARS).collect())
 }
 
-fn short_name(name: &str) -> String {
+pub(crate) fn short_name(name: &str) -> String {
     let lowered = name.to_ascii_lowercase();
     lowered
         .rsplit("__")

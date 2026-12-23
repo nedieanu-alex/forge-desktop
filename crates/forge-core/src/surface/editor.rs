@@ -70,6 +70,7 @@ pub static ACTIONS: [ActionSpec; 4] = [
             SurfaceErrorCode::BadInput,
             SurfaceErrorCode::NotAllowed,
             SurfaceErrorCode::NotFound,
+            SurfaceErrorCode::Unavailable,
         ],
         undo: Undo::None,
         bind: bind_open,
@@ -395,11 +396,20 @@ fn render_delete(
 }
 
 fn render_open(reply: Reply, input: &Value, ctx: &RenderCtx) -> Result<ActOutcome, SurfaceError> {
-    let Reply::Editor {
-        reply: EditorReply::Asked { event },
-    } = reply
-    else {
-        return Err(unexpected_reply(EDITOR_OPEN));
+    let event = match reply {
+        Reply::Editor {
+            reply: EditorReply::Asked { event },
+        } => event,
+        Reply::Editor {
+            reply: EditorReply::Unavailable { why },
+        } => {
+            return Err(refusal(
+                SurfaceErrorCode::Unavailable,
+                why,
+                Some("say the file and line in your answer instead".to_owned()),
+            ));
+        }
+        _ => return Err(unexpected_reply(EDITOR_OPEN)),
     };
     let mut file = input
         .get("path")
@@ -411,11 +421,11 @@ fn render_open(reply: Reply, input: &Value, ctx: &RenderCtx) -> Result<ActOutcom
     }
     let text = match ctx.only_project {
         Some(project) => format!(
-            "asked the Forge window to show {file} (it opens when the window shows project {})",
+            "asked the Forge window to show {file} (it opens if the window shows project {} within 30 s)",
             project.0
         ),
         None => format!(
-            "asked the Forge window to show {file} (it opens when the window shows this project)"
+            "asked the Forge window to show {file} (it opens if the window shows this project within 30 s)"
         ),
     };
     Ok(ActOutcome {

@@ -40,7 +40,7 @@ impl Gallery {
     pub fn new(dir: PathBuf, work: PathBuf, scale: Option<f32>, only: Option<&str>) -> Self {
         let mut jobs = jobs();
         if scale.is_some() {
-            jobs.retain(|job| job.size == MAIN);
+            jobs.retain(|job| job.size == MAIN || !job.scene.sizes.contains(&MAIN));
         }
         if let Some(only) = only {
             jobs.retain(|job| only.split(',').any(|part| job.scene.name.contains(part)));

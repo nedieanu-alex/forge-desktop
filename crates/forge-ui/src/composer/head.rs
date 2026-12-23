@@ -292,7 +292,7 @@ pub fn show_head_composer(
     ARROW_UP.paint(
         ui,
         Rect::from_center_size(send_rect.center(), vec2(glyph, glyph)),
-        c.primary_text,
+        theme.send_ink(can_send),
     );
     AgentControl::button(format!("head.send:{hid}"), "Send")
         .enabled(can_send, reason)

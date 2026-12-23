@@ -71,6 +71,20 @@ pub struct SessionUi {
     pub context: crate::composer::context::ContextUi,
 }
 
+pub const INTERRUPTED: &str = "interrupted";
+pub const TIMED_OUT: &str = "timed out";
+pub const TURN_FAILED: &str = "Turn failed";
+
+impl SessionUi {
+    pub fn stopped(&self) -> bool {
+        self.last_error.as_deref() == Some(INTERRUPTED)
+    }
+
+    pub fn failure(&self) -> Option<&str> {
+        self.last_error.as_deref().filter(|_| !self.stopped())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QueueEdit {
     pub index: usize,
@@ -267,6 +281,7 @@ pub struct AgentState {
     pub projects_requested: bool,
     pub pending_reveal: Option<RevealRequest>,
     pub pending_view: Vec<forge_core::ipc_view::ViewCall>,
+    pub last_view_call: Option<u64>,
     pub pending_file_changes: Vec<FileChange>,
     pub switcher: SwitcherState,
     pub approvals: crate::approvals::ApprovalsState,
@@ -353,6 +368,7 @@ impl Default for AgentState {
             index: IndexState::default(),
             pending_reveal: None,
             pending_view: Vec::new(),
+            last_view_call: None,
             pending_file_changes: Vec::new(),
             switcher: SwitcherState::default(),
             approvals: crate::approvals::ApprovalsState::default(),
@@ -1285,8 +1301,8 @@ impl AgentState {
                 .output_tokens
                 .saturating_add(usage.output_tokens.unwrap_or(0));
             ui.last_error = match end {
-                TurnEnd::Interrupted => Some("interrupted".to_owned()),
-                TurnEnd::TimedOut { .. } => Some("timed out".to_owned()),
+                TurnEnd::Interrupted => Some(INTERRUPTED.to_owned()),
+                TurnEnd::TimedOut { .. } => Some(TIMED_OUT.to_owned()),
                 TurnEnd::Failed { kind } => Some(failed_line(kind)),
                 TurnEnd::Completed {
                     exit_code: Some(code),
@@ -1353,6 +1369,7 @@ impl AgentState {
     }
 
     fn fold_view_call(&mut self, event: &Event) {
+        self.last_view_call = self.last_view_call.max(Some(event.seq.0));
         let age = forge_core::now_ms().saturating_sub(event.at_ms);
         if age > REVEAL_MAX_AGE_MS {
             return;
@@ -1704,10 +1721,9 @@ fn failed_line(kind: forge_core::engine::EngineErrorKind) -> String {
     use forge_core::engine::EngineErrorKind as Kind;
     let reason = crate::transcript::model::error_kind_name(kind);
     match kind {
-        Kind::Auth => format!("Turn failed · {reason} · sign in to the engine, then send again"),
-        Kind::RateLimited => format!("Turn failed · {reason} · wait a moment, then send again"),
-        Kind::Spawn => format!("Turn failed · {reason} · check the engine is installed"),
-        _ => format!("Turn failed · {reason}"),
+        Kind::Auth => format!("{TURN_FAILED} · {reason} · sign in to the engine, then send again"),
+        Kind::Spawn => format!("{TURN_FAILED} · {reason} · check the engine is installed"),
+        _ => format!("{TURN_FAILED} · {reason}"),
     }
 }
 

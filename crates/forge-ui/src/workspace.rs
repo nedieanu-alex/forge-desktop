@@ -278,6 +278,10 @@ pub struct ParkedWorkspace {
     pub selected: Option<SessionId>,
     pub no_session_draft: ParkedDraft,
     pub no_session_settings: Option<SessionSettings>,
+    #[serde(skip_serializing_if = "ParkedDraft::is_empty")]
+    pub assistant_draft: ParkedDraft,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assistant_settings: Option<SessionSettings>,
     pub drafts: BTreeMap<SessionId, ParkedDraft>,
     pub editor: EditorSnapshot,
     pub explorer_open: BTreeSet<PathBuf>,
@@ -333,6 +337,7 @@ impl ParkedWorkspace {
         !self.unsaved_paths().is_empty()
             || !self.unsaved_drafts().is_empty()
             || !self.no_session_draft.is_empty()
+            || !self.assistant_draft.is_empty()
             || self.drafts.values().any(|draft| !draft.is_empty())
             || self
                 .scm
@@ -395,13 +400,18 @@ impl ParkedWorkspace {
                 draft.text.clear();
             }
         }
-        if copy.no_session_draft.text.len() > MAX_DRAFT_BYTES {
-            skipped.push(format!(
-                "the new-session draft ({} KB) is over {} KB",
-                copy.no_session_draft.text.len() / 1024,
-                MAX_DRAFT_BYTES / 1024
-            ));
-            copy.no_session_draft.text.clear();
+        for (name, draft) in [
+            ("new-session", &mut copy.no_session_draft),
+            ("assistant", &mut copy.assistant_draft),
+        ] {
+            if draft.text.len() > MAX_DRAFT_BYTES {
+                skipped.push(format!(
+                    "the {name} draft ({} KB) is over {} KB",
+                    draft.text.len() / 1024,
+                    MAX_DRAFT_BYTES / 1024
+                ));
+                draft.text.clear();
+            }
         }
         let mut unsaved = Vec::new();
         let mut total = 0usize;

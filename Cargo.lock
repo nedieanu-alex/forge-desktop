@@ -1572,10 +1572,12 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "forge-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
+ "block2 0.6.2",
  "clap",
+ "dispatch2",
  "eframe",
  "egui",
  "forge-browser",
@@ -1586,7 +1588,13 @@ dependencies = [
  "forge-paths",
  "forge-store",
  "forge-ui",
+ "forge-voice",
  "image",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "objc2-web-kit",
  "rfd",
  "serde",
  "serde_json",
@@ -1601,7 +1609,7 @@ dependencies = [
 
 [[package]]
 name = "forge-auto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "forge-core",
  "forge-paths",
@@ -1617,11 +1625,13 @@ dependencies = [
 
 [[package]]
 name = "forge-browser"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "forge-core",
  "futures-util",
+ "getrandom 0.4.3",
+ "image",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1634,7 +1644,7 @@ dependencies = [
 
 [[package]]
 name = "forge-canvas"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "forge-core",
  "forge-paths",
@@ -1646,7 +1656,7 @@ dependencies = [
 
 [[package]]
 name = "forge-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "forge-plugin-api",
@@ -1659,7 +1669,7 @@ dependencies = [
 
 [[package]]
 name = "forge-daemon"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "forge-auto",
@@ -1676,6 +1686,7 @@ dependencies = [
  "forge-mcp",
  "forge-packs",
  "forge-paths",
+ "forge-pc",
  "forge-plugin-api",
  "forge-plugins",
  "forge-remote",
@@ -1695,7 +1706,7 @@ dependencies = [
 
 [[package]]
 name = "forge-engines"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "forge-core",
@@ -1712,7 +1723,7 @@ dependencies = [
 
 [[package]]
 name = "forge-evidence"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "forge-browser",
  "forge-core",
@@ -1726,7 +1737,7 @@ dependencies = [
 
 [[package]]
 name = "forge-git"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "forge-core",
  "forge-paths",
@@ -1736,7 +1747,7 @@ dependencies = [
 
 [[package]]
 name = "forge-hydra"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "forge-core",
  "forge-git",
@@ -1751,7 +1762,7 @@ dependencies = [
 
 [[package]]
 name = "forge-index"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "forge-core",
  "forge-install",
@@ -1764,7 +1775,7 @@ dependencies = [
 
 [[package]]
 name = "forge-index3d"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "forge-core",
  "forge-git",
@@ -1784,7 +1795,7 @@ dependencies = [
 
 [[package]]
 name = "forge-install"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "forge-paths",
@@ -1797,7 +1808,7 @@ dependencies = [
 
 [[package]]
 name = "forge-mcp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "forge-core",
@@ -1810,7 +1821,7 @@ dependencies = [
 
 [[package]]
 name = "forge-packs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1818,7 +1829,7 @@ dependencies = [
 
 [[package]]
 name = "forge-paths"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "portable-pty",
@@ -1831,8 +1842,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "forge-pc"
+version = "0.1.1"
+dependencies = [
+ "thiserror 2.0.21",
+ "windows",
+]
+
+[[package]]
 name = "forge-plugin-api"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "ring",
@@ -1844,7 +1863,7 @@ dependencies = [
 
 [[package]]
 name = "forge-plugin-sdk"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "forge-plugin-api",
  "serde_json",
@@ -1853,7 +1872,7 @@ dependencies = [
 
 [[package]]
 name = "forge-plugins"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "forge-core",
  "forge-paths",
@@ -1868,7 +1887,7 @@ dependencies = [
 
 [[package]]
 name = "forge-remote"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "forge-core",
@@ -1893,7 +1912,7 @@ dependencies = [
 
 [[package]]
 name = "forge-seo"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "forge-canvas",
  "forge-core",
@@ -1907,7 +1926,7 @@ dependencies = [
 
 [[package]]
 name = "forge-store"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "forge-core",
  "rusqlite",
@@ -1918,14 +1937,14 @@ dependencies = [
 
 [[package]]
 name = "forge-term"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "alacritty_terminal",
 ]
 
 [[package]]
 name = "forge-themes"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1934,7 +1953,7 @@ dependencies = [
 
 [[package]]
 name = "forge-ui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "egui",
  "egui_extras",
@@ -1944,6 +1963,7 @@ dependencies = [
  "forge-packs",
  "forge-paths",
  "forge-term",
+ "forge-voice",
  "ignore",
  "image",
  "pulldown-cmark",
@@ -1971,7 +1991,7 @@ dependencies = [
 
 [[package]]
 name = "forge-vault"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "ring",
@@ -1979,6 +1999,18 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "zeroize",
+]
+
+[[package]]
+name = "forge-voice"
+version = "0.1.1"
+dependencies = [
+ "forge-paths",
+ "thiserror 2.0.21",
+ "tracing",
+ "windows",
+ "windows-future",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

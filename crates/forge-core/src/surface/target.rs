@@ -16,7 +16,7 @@ use crate::ipc_seo::{SeoCall, SiteId};
 use crate::ipc_session::SessionCall;
 use crate::ipc_settings::SettingsCall;
 use crate::ipc_term::{TermId, TermRequest};
-use crate::ipc_view::ViewCall;
+use crate::ipc_view::{PanelCall, ViewCall};
 use crate::ipc_workflow::WorkflowCall;
 use crate::{ProjectId, SessionId};
 
@@ -75,7 +75,7 @@ pub fn request_target(req: &Request) -> Target {
         Request::Heads { lead, call, .. } => head_target(*lead, call),
         Request::Term { request } => term_target(request),
         Request::Browser { request, .. } => browser_target(request),
-        Request::Session { call } => Target::Session(session_call_target(call)),
+        Request::Session { call } => session_call_target(call),
         Request::Settings {
             call: SettingsCall::Search { .. },
         } => Target::None,
@@ -85,7 +85,10 @@ pub fn request_target(req: &Request) -> Target {
             SettingsCall::Search { .. } => return Target::None,
         }),
         Request::Editor {
-            call: EditorCall::Open { project, .. } | EditorCall::File { project, .. },
+            call:
+                EditorCall::Open { project, .. }
+                | EditorCall::File { project, .. }
+                | EditorCall::Saved { project },
         } => Target::Project(*project),
         Request::Approval { call } => match call {
             ApprovalCall::List {
@@ -149,10 +152,11 @@ pub fn request_target(req: &Request) -> Target {
         Request::Seo { call } => seo_target(call),
         Request::Workflow { call } => workflow_target(call),
         Request::Remote { .. } => Target::None,
-        Request::Health { .. } => Target::None,
+        Request::Health { .. } | Request::Pc { .. } => Target::None,
         Request::View { call } => match call {
             ViewCall::FocusHead { lead, .. } => Target::Session(*lead),
-            ViewCall::Panel(_)
+            ViewCall::Panel(PanelCall::Chat { session }) => Target::Session(*session),
+            ViewCall::Panel(PanelCall::Toggle { .. } | PanelCall::Show { .. })
             | ViewCall::Settings { .. }
             | ViewCall::Browser { .. }
             | ViewCall::Report(_)
@@ -452,7 +456,7 @@ fn browser_target(req: &BrowserRequest) -> Target {
     clippy::wildcard_enum_match_arm,
     clippy::match_wildcard_for_single_variants
 )]
-fn session_call_target(call: &SessionCall) -> SessionId {
+fn session_call_target(call: &SessionCall) -> Target {
     match call {
         SessionCall::Transcript { session, .. }
         | SessionCall::Context { session }
@@ -470,7 +474,10 @@ fn session_call_target(call: &SessionCall) -> SessionId {
         | SessionCall::QuestionAsk { session, .. }
         | SessionCall::QuestionAnswer { session, .. }
         | SessionCall::QuestionSkip { session, .. }
-        | SessionCall::Retry { session } => *session,
-        SessionCall::Handoff(spec) => spec.from,
+        | SessionCall::Retry { session } => Target::Session(*session),
+        SessionCall::Handoff(spec) => Target::Session(spec.from),
+        SessionCall::Assistant { project } | SessionCall::AssistantOpen { project } => {
+            Target::Project(*project)
+        }
     }
 }

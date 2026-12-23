@@ -185,6 +185,11 @@ pub fn change_counts(
     )
 }
 
+fn counts_width(painter: &Painter, theme: &Theme, head: &HeadUi) -> f32 {
+    let (plus, minus) = change_counts(painter, theme, head);
+    plus.size().x + theme.space.s4 + minus.size().x
+}
+
 pub fn paint_counts_right(
     painter: &Painter,
     theme: &Theme,
@@ -379,7 +384,7 @@ fn paint_text(
 fn card_fill(theme: &Theme, selected: bool, hovered: bool) -> (Color32, Stroke) {
     let c = theme.colors;
     if selected {
-        (c.accent_soft, Stroke::new(1.5, c.accent))
+        (theme.accent_tint(c.panel), Stroke::new(1.5, c.accent))
     } else if hovered {
         (c.hover, Stroke::new(1.0, c.border))
     } else {
@@ -557,8 +562,12 @@ fn paint_card_header(painter: &Painter, team: &Team<'_>, head: &HeadUi, rect: Re
         c.text,
     );
     let right_edge = rect.right() - CARD_PAD_X;
-    let right_width = paint_counts_right(painter, theme, head, pos2(right_edge, centre_y));
     let chip_left = name_left + name_width + theme.space.s6 + 1.0;
+    let right_width = if chip_left + counts_width(painter, theme, head) <= right_edge {
+        paint_counts_right(painter, theme, head, pos2(right_edge, centre_y))
+    } else {
+        0.0
+    };
     let chip_room = right_edge - right_width - theme.space.s8 - chip_left;
     let role = head.row.role.as_str();
     if role_chip_width(painter, theme, role) <= chip_room {
@@ -1020,7 +1029,7 @@ fn reply_row(
     ARROW_UP.paint(
         ui,
         Rect::from_center_size(send_rect.center(), vec2(glyph, glyph)),
-        c.primary_text,
+        theme.send_ink(can_send),
     );
     AgentControl::button(format!("team.head.reply.send:{hid}"), "Send")
         .enabled(can_send, "type a message first")
@@ -1298,7 +1307,7 @@ fn show_team(
     }
     let text = footer_text(state, lead);
     let stoppable = state.stop_all_off(lead).is_none();
-    let stop = Btn::new("team.stop_all", "Stop all").protected();
+    let stop = Btn::new("team.stop_all", "Stop all").danger().protected();
     let stop_width = if stoppable {
         stop.natural_width(ui, theme)
     } else {

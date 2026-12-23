@@ -488,7 +488,7 @@ pub static ACTIONS: [ActionSpec; 10] = [
             props: &[FINDING, STATUS, REASON, PROJECT],
         },
         output: "finding, from, to",
-        example: r#"{"finding": 7, "status": "planned"}"#,
+        example: r#"{"finding": 7, "status": "dismissed", "reason": "out of scope"}"#,
         errors: WRITE_ERRORS,
         undo: Undo::Token,
         bind: bind_status,
@@ -1102,7 +1102,7 @@ fn refused(id: &str, refusal: EvidenceRefusal, input: &Value) -> SurfaceError {
             error(
                 SurfaceErrorCode::Busy,
                 message,
-                Some(format!("forge_wait(\"{}\")", finished_topic(id))),
+                Some(format!("forge_wait([\"{}\"])", finished_topic(id))),
             )
         }
         EvidenceRefusal::NotReady { missing } => error(
@@ -1126,7 +1126,13 @@ fn refused(id: &str, refusal: EvidenceRefusal, input: &Value) -> SurfaceError {
             let to: Vec<&str> = valid.iter().map(|status| status.as_str()).collect();
             SurfaceError {
                 valid: to.iter().map(|status| (*status).to_owned()).collect(),
-                example: Some(example_of(EVIDENCE_FINDING_STATUS)),
+                example: to.first().map(|status| {
+                    let mut move_to = json!({"finding": input["finding"], "status": status});
+                    if *status == FindingStatus::Dismissed.as_str() {
+                        move_to["reason"] = json!("out of scope");
+                    }
+                    format!("forge_do(\"{EVIDENCE_FINDING_STATUS}\", {move_to})")
+                }),
                 ..error(
                     SurfaceErrorCode::BadInput,
                     format!("a {from} finding can only move to {}", to.join(" or ")),
@@ -1502,7 +1508,7 @@ fn started(id: &str, reply: Reply, input: &Value) -> Result<ActOutcome, SurfaceE
     match reply_of(id, reply)? {
         EvidenceReply::RunStarted { run, session } => Ok(ActOutcome {
             text: format!(
-                "{} {} started · session #{} · forge_wait(\"{}\")",
+                "{} {} started · session #{} · forge_wait([\"{}\"])",
                 run_word(id),
                 run.0,
                 session.0,

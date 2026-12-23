@@ -716,6 +716,32 @@ impl Theme {
         }
     }
 
+    pub fn segment_fill(&self, track: Color32) -> Color32 {
+        let c = &self.colors;
+        let sunken = track == c.seg_bg || track == c.bg;
+        if !self.dark && sunken && track != c.surface {
+            c.surface
+        } else {
+            c.selected
+        }
+    }
+
+    pub fn send_ink(&self, can_send: bool) -> Color32 {
+        if can_send {
+            self.colors.primary_text
+        } else {
+            self.colors.text_disabled
+        }
+    }
+
+    pub fn accent_tint(&self, ground: Color32) -> Color32 {
+        if self.dark {
+            self.colors.accent_soft
+        } else {
+            ground.blend(self.colors.accent_soft)
+        }
+    }
+
     pub fn with_density(mut self, density: Density) -> Self {
         let factor = match density {
             Density::Comfortable => return self,
@@ -1008,6 +1034,9 @@ impl Theme {
         };
         v.panel_fill = c.bg;
         v.window_fill = c.surface_2;
+        if !self.dark {
+            v.weak_text_color = Some(c.text_muted);
+        }
         let shadow = egui::Shadow {
             offset: [0, 12],
             blur: 32,

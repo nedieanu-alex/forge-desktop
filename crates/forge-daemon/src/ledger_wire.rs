@@ -1,4 +1,6 @@
-use forge_core::agent::SessionRow;
+use forge_core::acp::AgentId;
+use forge_core::agent::{ModelId, SessionRow};
+use forge_core::engine::EngineKind;
 use forge_core::ipc::{IpcError, IpcErrorCode, Reply};
 use forge_core::ipc_session::{ContextTurn, ContextView, SessionError, SessionReply};
 use forge_core::ledger::{Ledger, LedgerPatch, LedgerView};
@@ -16,6 +18,30 @@ const ATTEMPTS: usize = 3;
 
 pub(crate) fn window_key(session: SessionId) -> String {
     format!("context.window.{}", session.0)
+}
+
+pub(crate) fn window_owner(
+    engine: EngineKind,
+    agent: Option<&AgentId>,
+    model: Option<&ModelId>,
+) -> String {
+    format!(
+        "{}/{}/{}",
+        label(&engine),
+        agent.map_or("", AgentId::as_str),
+        model.map_or("", ModelId::as_str)
+    )
+}
+
+pub(crate) fn kept_window(
+    store: &dyn Store,
+    session: SessionId,
+    owner: &str,
+) -> Result<Option<u64>, StoreError> {
+    Ok(store.kv_get(&window_key(session))?.and_then(|value| {
+        let (window, kept_for) = value.split_once(' ')?;
+        (kept_for == owner).then(|| window.parse().ok()).flatten()
+    }))
 }
 
 fn no_session(session: SessionId) -> IpcError {
@@ -193,14 +219,15 @@ fn context_view(store: &dyn Store, session: SessionId) -> Result<Option<ContextV
     let agent = latest
         .and_then(|turn| turn.agent.clone())
         .or_else(|| row.settings.agent().cloned());
-    let name = agent.map_or_else(|| label(&engine_kind), |agent| agent.as_str().to_owned());
+    let name = agent
+        .as_ref()
+        .map_or_else(|| label(&engine_kind), |agent| agent.as_str().to_owned());
     let engine = match &model {
         Some(model) => format!("{name} {}", model.as_str()),
         None => name,
     };
-    let window = store
-        .kv_get(&window_key(session))?
-        .and_then(|value| value.parse::<u64>().ok())
+    let owner = window_owner(engine_kind, agent.as_ref(), model.as_ref());
+    let window = kept_window(store, session, &owner)?
         .or_else(|| context_window(engine_kind, model.as_ref()).map(u64::from));
     let in_epoch: Vec<ContextTurn> = rows
         .iter()

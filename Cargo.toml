@@ -4,7 +4,7 @@ exclude = ["vendor"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.100.1"
 license-file = "LICENSE"
@@ -81,6 +81,8 @@ forge-auto = { path = "crates/forge-auto" }
 forge-remote = { path = "crates/forge-remote" }
 forge-index3d = { path = "crates/forge-index3d" }
 forge-packs = { path = "crates/forge-packs" }
+forge-voice = { path = "crates/forge-voice" }
+forge-pc = { path = "crates/forge-pc" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

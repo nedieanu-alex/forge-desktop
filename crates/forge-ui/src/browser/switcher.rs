@@ -8,6 +8,7 @@ use super::toolbar::display_url;
 use super::{BrowserAction, BrowserOutput, BrowserPane};
 use crate::drive::AgentControl;
 use crate::icons;
+use crate::kit::StateDot;
 use crate::kit::surface::PopupSolid;
 use crate::theme::{Theme, font_medium, font_regular, text_width};
 
@@ -33,13 +34,11 @@ pub fn tabs_detail(count: usize) -> String {
     }
 }
 
-pub fn dot_color(theme: &Theme, control: Control) -> egui::Color32 {
-    let c = theme.colors;
+pub fn state_dot(control: Control) -> StateDot {
     match control {
-        Control::Agent => c.error,
-        Control::Paused => c.warn,
-        Control::User => c.text_muted,
-        Control::Stopped => c.dot_idle,
+        Control::Agent => StateDot::Running,
+        Control::Paused => StateDot::Waiting,
+        Control::User | Control::Stopped => StateDot::Idle,
     }
 }
 
@@ -126,12 +125,12 @@ pub fn show_chip(
     );
     let dot = selected
         .as_ref()
-        .map_or(c.dot_idle, |tab| dot_color(theme, tab.control));
+        .map_or(StateDot::Idle, |tab| state_dot(tab.control));
     let mut x = rect.left() + theme.space.s8;
-    ui.painter().circle_filled(
+    dot.paint(
+        ui.painter(),
         pos2(x + theme.sizes.chip_dot / 2.0, rect.center().y),
-        theme.sizes.chip_dot / 2.0,
-        dot,
+        theme,
     );
     x += theme.sizes.chip_dot + theme.space.s6;
     let tail = theme.space.s6 + theme.sizes.icon_small + theme.space.s8;
@@ -260,13 +259,13 @@ fn tab_row(
     AgentControl::menu_item(format!("browser.tab:{}", tab.id.0), label)
         .selected(active)
         .attach(ui, &item);
-    ui.painter().circle_filled(
+    state_dot(tab.control).paint(
+        ui.painter(),
         pos2(
             cell.left() + theme.space.s8 + theme.sizes.chip_dot / 2.0,
             cell.center().y,
         ),
-        theme.sizes.chip_dot / 2.0,
-        dot_color(theme, tab.control),
+        theme,
     );
     let close_size = theme.sizes.sidebar_action;
     let close_rect = Rect::from_center_size(

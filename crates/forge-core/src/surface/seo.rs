@@ -871,7 +871,7 @@ fn refused(id: &str, refusal: SeoRefusal, input: &Value) -> SurfaceError {
             } else {
                 format!("an audit is starting on site {site}")
             },
-            Some(format!("forge_wait(\"{SEO_AUDIT_FINISHED}\")")),
+            Some(format!("forge_wait([\"{SEO_AUDIT_FINISHED}\"])")),
         ),
         SeoRefusal::NoAudit { site } => error(
             SurfaceErrorCode::NotFound,
@@ -1425,7 +1425,7 @@ fn render_audit_run(
     match reply_of(SEO_AUDIT_RUN, reply)? {
         SeoReply::AuditStarted { site, audit } => Ok(ActOutcome {
             text: format!(
-                "audit a-{} started on site {} · forge_wait(\"{SEO_AUDIT_FINISHED}\")",
+                "audit a-{} started on site {} · forge_wait([\"{SEO_AUDIT_FINISHED}\"])",
                 audit.0, site.0
             ),
             data: json!({"site": site.0, "audit": audit.0}),

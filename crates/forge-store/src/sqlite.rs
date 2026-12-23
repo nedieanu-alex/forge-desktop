@@ -31,8 +31,8 @@ use crate::{
     GrantState, HydraPairRecord, InvestigationRecord, ItemRecord, KeywordRecord, LedgerRow,
     McpServerRecord, MoveRecord, NoteRecord, PageRecord, PlannerCardRecord, PluginRecord,
     PluginSignerRecord, ReportRecord, RunRecord, SeedRow, SeoFindingQuery, SeoFindingRecord,
-    SessionLinkRow, SettingRow, SiteRecord, Store, StoreError, StoredActivity, VerifyRunRecord,
-    activity_end,
+    SessionLinkRow, SettingRow, SiteRecord, StartedSession, Store, StoreError, StoredActivity,
+    VerifyRunRecord, activity_end,
 };
 use crate::{
     NewRun, NewStep, RunRowId, RunUpdate, StepRowId, StepUpdate, WorkflowRecord, WorkflowRunRecord,
@@ -1683,6 +1683,51 @@ impl Store for SqliteStore {
                 |r| r.get(0),
             )
             .optional()?)
+    }
+
+    fn sessions_started_by(
+        &self,
+        origin: &str,
+        since: UnixMs,
+        limit: u32,
+    ) -> Result<Vec<StartedSession>, StoreError> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT s.id, s.project_id, s.title, \
+                    EXISTS(SELECT 1 FROM turns WHERE session_id = s.id AND ended_ms IS NULL), \
+                    t.id, t.outcome, t.ended_ms \
+             FROM session_origins o JOIN sessions s ON s.id = o.session_id \
+             LEFT JOIN turns t ON t.id = (SELECT id FROM turns \
+                 WHERE session_id = s.id AND ended_ms IS NOT NULL ORDER BY n DESC LIMIT 1) \
+             WHERE o.created_by = ?1 AND s.created_at_ms >= ?2 \
+             ORDER BY s.last_active_ms DESC, s.id DESC LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![origin, since, limit], |r| {
+            let last = (
+                r.get::<_, Option<i64>>(4)?,
+                r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<UnixMs>>(6)?,
+            );
+            Ok((
+                StartedSession {
+                    session: SessionId(r.get(0)?),
+                    project: ProjectId(r.get(1)?),
+                    title: r.get(2)?,
+                    running: r.get(3)?,
+                    last_end: None,
+                },
+                last,
+            ))
+        })?;
+        rows.map(|row| {
+            let (mut row, last) = row?;
+            if let (Some(turn), Some(outcome), Some(ended)) = last {
+                let end = parse_json::<TurnEnd>(&outcome, "turns.outcome")?;
+                row.last_end = Some((TurnId(turn), end, ended));
+            }
+            Ok(row)
+        })
+        .collect()
     }
 
     fn put_session_origin(&self, session: SessionId, created_by: &str) -> Result<(), StoreError> {

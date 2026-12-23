@@ -2,11 +2,33 @@ use super::engine_permission::PermissionAsk;
 use super::ordinary::{Shell, moves_to_git, typed};
 
 const PLAIN_READERS: &[&str] = &[
-    "basename", "cat", "cd", "cut", "df", "dirname", "du", "echo", "grep", "head", "ls", "pwd",
-    "readlink", "realpath", "stat", "tail", "tr", "true", "type", "wc", "which",
+    "basename", "cat", "cd", "cmp", "comm", "cut", "df", "dirname", "du", "echo", "grep", "head",
+    "ls", "nl", "pwd", "readlink", "realpath", "stat", "tac", "tail", "tr", "true", "type", "wc",
+    "which",
 ];
+const CHECKSUMS: &[&str] = &["md5sum", "sha1sum", "sha256sum", "sha512sum"];
+pub(super) const EXIT_CODE: &str = "$?";
+const FILE_FLAGS: &[&str] = &["-b", "-i", "-bi", "--brief", "--mime", "--mime-type"];
+const SEARCH_FLAGS: &[&str] = &[
+    "color",
+    "count",
+    "exclude",
+    "exclude-dir",
+    "files-with-matches",
+    "glob",
+    "hidden",
+    "ignore-case",
+    "include",
+    "line-number",
+    "no-heading",
+    "type",
+    "word-regexp",
+];
+const RUNS_FROM_UGREP: &[&str] = &["--filter", "--save", "--pager", "--view", "--config", "---"];
+const DIFF_FLAGS: &str = "abBdeiNpqrstTuUwyZ0123456789";
 const GIT_READERS: &[&str] = &[
     "blame",
+    "check-ignore",
     "describe",
     "diff",
     "log",
@@ -29,6 +51,47 @@ const SORT_FLAGS: &str = "bdfghiMnRrVskut0123456789.,:|";
 pub(super) struct Word {
     pub(super) text: String,
     pub(super) globbed: bool,
+    pub(super) exit_code: bool,
+}
+
+impl Word {
+    pub(super) fn push_quoted(&mut self, quote: char, body: &str) -> Option<()> {
+        self.exit_code |= quote == '"' && body.contains(EXIT_CODE);
+        self.text.push_str(&unquoted(quote, body)?);
+        Some(())
+    }
+
+    pub(super) fn push_exit_code(&mut self) {
+        self.exit_code = true;
+        self.text.push('0');
+    }
+
+    pub(super) fn may_be_a_flag(&self) -> bool {
+        self.globbed
+            && !self
+                .text
+                .starts_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/'))
+    }
+
+    pub(super) fn may_climb(&self) -> bool {
+        self.globbed
+            && self.text.split('/').any(|part| {
+                part.starts_with('.') && part.trim_start_matches('.').starts_with(['*', '?', '['])
+            })
+    }
+
+    fn names_its_flag(&self) -> bool {
+        self.text
+            .split_once('=')
+            .is_some_and(|(name, _)| name.starts_with("--") && !name.contains(['*', '?', '[']))
+    }
+}
+
+pub(super) fn exit_code_is_only_told(words: &[Word]) -> bool {
+    words
+        .first()
+        .is_none_or(|program| program.text == "echo" && !program.exit_code)
+        || !words.iter().any(|word| word.exit_code)
 }
 
 pub fn is_read_only(ask: &PermissionAsk, roots: &[String]) -> bool {
@@ -73,11 +136,10 @@ pub(super) fn commands(line: &str) -> Option<Vec<Vec<Word>>> {
                 let body = &rest[1..];
                 let end = body.find(c)?;
                 let text = &body[..end];
-                if text.contains(['\n', '\r']) || (c == '"' && text.contains(['$', '`', '\\', '!']))
-                {
+                if text.contains(['\n', '\r']) || (c == '"' && text.contains('!')) {
                     return None;
                 }
-                word.get_or_insert_default().text.push_str(text);
+                word.get_or_insert_default().push_quoted(c, text)?;
                 step = end + 2;
             }
             ';' | '|' | '&' => {
@@ -97,6 +159,10 @@ pub(super) fn commands(line: &str) -> Option<Vec<Vec<Word>>> {
                 word.text.push(c);
                 word.globbed = true;
             }
+            '$' if rest.starts_with(EXIT_CODE) => {
+                word.get_or_insert_default().push_exit_code();
+                step = EXIT_CODE.len();
+            }
             '<' | '>' | '$' | '`' | '(' | ')' | '{' | '}' | '\\' | '!' | '#' | '~' => return None,
             c if c.is_control() => return None,
             c => word.get_or_insert_default().text.push(c),
@@ -108,6 +174,18 @@ pub(super) fn commands(line: &str) -> Option<Vec<Vec<Word>>> {
         list.push(words);
     }
     Some(list)
+}
+
+fn unquoted(quote: char, body: &str) -> Option<String> {
+    if quote == '\'' {
+        return Some(body.to_owned());
+    }
+    if body.contains("\\$") || (body.contains('\\') && body.contains(['\n', '\r'])) {
+        return None;
+    }
+    let text = body.replace(EXIT_CODE, "0");
+    let expands = text.contains(['$', '`']) || text.ends_with('\\') || text.contains("\\\\");
+    (!expands).then_some(text)
 }
 
 fn silenced(rest: &str) -> Option<&str> {
@@ -132,25 +210,55 @@ pub(super) fn reads(words: &[Word], roots: &[String]) -> bool {
     let Some((program, args)) = words.split_first() else {
         return false;
     };
-    if program.globbed || !args.iter().all(|arg| stays_inside(&arg.text, roots)) {
+    let name = program.text.as_str();
+    let broken = |arg: &Word| arg.text.contains(char::is_control);
+    if !exit_code_is_only_told(words) || (name != "echo" && args.iter().any(broken)) {
+        return false;
+    }
+    let pattern = searched_text(name, args);
+    if program.globbed
+        || args.iter().any(Word::may_climb)
+        || !args
+            .iter()
+            .enumerate()
+            .all(|(at, arg)| Some(at) == pattern || stays_inside(&arg.text, roots))
+    {
         return false;
     }
     let globbed = args.iter().any(|arg| arg.globbed);
+    let hidden_flag = args.iter().any(Word::may_be_a_flag);
     let args: Vec<&str> = args.iter().map(|arg| arg.text.as_str()).collect();
-    let name = program.text.as_str();
     if VERSION_PROGRAMS.contains(&name) && args == ["--version"] {
         return true;
     }
     if name == "cd" {
         return matches!(args.as_slice(), [place] if !globbed && !place.is_empty() && !place.starts_with('-'));
     }
+    if name == "grep"
+        && args
+            .iter()
+            .any(|arg| RUNS_FROM_UGREP.iter().any(|flag| arg.starts_with(flag)))
+    {
+        return false;
+    }
     if PLAIN_READERS.contains(&name) {
         return true;
+    }
+    if CHECKSUMS.contains(&name) {
+        return !hidden_flag && !args.iter().any(|arg| arg.starts_with('-'));
     }
     if globbed {
         return false;
     }
     match name {
+        "diff" => args
+            .iter()
+            .filter(|arg| arg.starts_with('-'))
+            .all(|arg| arg[1..].chars().all(|c| DIFF_FLAGS.contains(c))),
+        "file" => args
+            .iter()
+            .filter(|arg| arg.starts_with('-'))
+            .all(|arg| FILE_FLAGS.contains(arg)),
         "find" => !args
             .iter()
             .any(|arg| FIND_ACTIONS.iter().any(|action| arg.starts_with(action))),
@@ -169,6 +277,28 @@ pub(super) fn reads(words: &[Word], roots: &[String]) -> bool {
         "git" => git_reads(&args),
         _ => false,
     }
+}
+
+fn searched_text(program: &str, args: &[Word]) -> Option<usize> {
+    let plain = |arg: &Word| match arg.text.strip_prefix('-') {
+        None => true,
+        Some(long) if long.starts_with('-') => SEARCH_FLAGS.iter().any(|flag| {
+            long[1..]
+                .strip_prefix(flag)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+        }),
+        Some(short) => !short.is_empty() && !short.contains(['e', 'f']),
+    };
+    if !matches!(program, "grep" | "rg")
+        || !args.iter().all(plain)
+        || args
+            .iter()
+            .any(|arg| arg.may_be_a_flag() && !arg.names_its_flag())
+    {
+        return None;
+    }
+    let at = args.iter().position(|arg| !arg.text.starts_with('-'))?;
+    (!args[at].globbed).then_some(at)
 }
 
 fn prints_lines(script: &str) -> bool {
@@ -192,7 +322,13 @@ pub(super) fn git_reads(args: &[&str]) -> bool {
                 "-a" | "-r" | "-v" | "-vv" | "--show-current" | "--list"
             )
         }),
+        "config" => {
+            matches!(rest, [name] | ["--get", name] if name.starts_with("core.") || name.starts_with("user."))
+        }
         "remote" => matches!(rest, [] | ["-v"]),
+        "stash" => matches!(rest, ["list"]),
+        "tag" => matches!(rest, [] | ["-l" | "--list"]),
+        "worktree" => matches!(rest, ["list"] | ["list", "--porcelain"]),
         command if GIT_READERS.contains(&command) => !rest.iter().any(|arg| {
             ["--ou", "--ext", "--textc"]
                 .iter()
@@ -208,13 +344,13 @@ pub(super) fn stays_inside(arg: &str, roots: &[String]) -> bool {
         (Some(flag), None) => return !flag.contains(['/', '\\']) && !flag.contains(".."),
         (None, _) => arg,
     };
-    if path.split(['/', '\\']).any(|part| part == "..") {
+    if path.split(['/', '\\']).any(|part| part == "..") || (!cfg!(windows) && path.contains('\\')) {
         return false;
     }
     let drive = path.as_bytes().get(1) == Some(&b':')
         && path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic);
     if !drive && !path.starts_with(['/', '~']) {
-        return !path.contains('\\');
+        return !path.starts_with('\\');
     }
     let path = folded(path);
     roots.iter().any(|root| {

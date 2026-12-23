@@ -31,12 +31,14 @@ pub fn show_empty(
     let row_h = theme.sizes.input + theme.space.s4;
     let rows = pane.recent.len();
     let help_font = font_regular(theme.text.dense);
-    let help = ui.painter().layout(
+    let mut help = egui::text::LayoutJob::simple(
         HELP.to_owned(),
         help_font,
         c.text_muted,
         list_w.max(theme.sizes.sidebar),
     );
+    help.halign = egui::Align::Center;
+    let help = ui.painter().layout_job(help);
     let button_h = theme.sizes.button;
     let gap = theme.space.s10;
     let list_h = row_h * rows as f32;
@@ -70,11 +72,7 @@ pub fn show_empty(
     ui.painter()
         .galley(pos2(cx - title.size().x / 2.0, y), title.clone(), c.text);
     y += title.size().y + gap;
-    ui.painter().galley(
-        pos2(cx - help.size().x / 2.0, y),
-        help.clone(),
-        c.text_muted,
-    );
+    ui.painter().galley(pos2(cx, y), help.clone(), c.text_muted);
     y += help.size().y;
 
     if rows > 0 {

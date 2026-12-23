@@ -168,11 +168,11 @@ fn paint_ring(ui: &Ui, theme: &Theme, center: Pos2, ring: UsageRing) {
     }
 }
 
-fn usage_tooltip(ring: UsageRing) -> &'static str {
-    if ring.sample {
-        "Plan usage (sample value)"
-    } else {
-        "Plan usage"
+fn usage_tooltip(ring: UsageRing) -> String {
+    match ring.fraction {
+        _ if ring.sample => "Plan usage (sample value)".to_owned(),
+        Some(left) => format!("Plan usage: {:.0}% left", left * 100.0),
+        None => "Plan usage".to_owned(),
     }
 }
 
@@ -231,8 +231,11 @@ pub fn show_rail(
             ui.painter()
                 .rect_filled(cell, CornerRadius::same(theme.radii.r10), c.panel);
         } else if selected {
-            ui.painter()
-                .rect_filled(pill, CornerRadius::same(theme.radii.r8), c.accent_soft);
+            ui.painter().rect_filled(
+                pill,
+                CornerRadius::same(theme.radii.r8),
+                theme.accent_tint(c.bg),
+            );
         } else if hot {
             ui.painter()
                 .rect_filled(pill, CornerRadius::same(theme.radii.r8), c.hover);

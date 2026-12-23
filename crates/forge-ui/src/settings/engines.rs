@@ -450,6 +450,7 @@ fn show_add_form(ui: &mut Ui, state: &mut State, port: &mut dyn AgentPort, theme
 
 fn show_defaults(ui: &mut Ui, state: &State, theme: &Theme) {
     kit::heading(ui, theme, "Defaults for new sessions");
+    ui.add_space(theme.space.s10);
     let first = state.engines.iter().find(|info| info.installed);
     let engine = first.map_or_else(|| "—".to_owned(), engine_name);
     let model = first
@@ -478,6 +479,7 @@ fn show_defaults(ui: &mut Ui, state: &State, theme: &Theme) {
 
 fn show_lists(ui: &mut Ui, state: &mut State, port: &mut dyn AgentPort, theme: &Theme) {
     kit::heading(ui, theme, "Model lists");
+    ui.add_space(theme.space.s10);
     let text = if state.model_updates {
         "Reads models.dev and the ACP registry at most once a day."
     } else {

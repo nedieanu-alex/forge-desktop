@@ -4,11 +4,12 @@ use std::sync::Arc;
 use forge_core::agent::TurnId;
 use forge_core::browser::BrowserAccess;
 use forge_core::hydra::{McpCap, McpScope};
-use forge_core::{NewEvent, SessionId};
+use forge_core::{NewEvent, ProjectId, SessionId};
 use forge_hydra::{HeadEventSink, HeadTurnError, HeadTurnLaunch, HeadTurns};
 use forge_store::StoreError;
 use tokio::sync::watch;
 
+use crate::heard::Heard;
 use crate::hub::EventHub;
 use crate::turns::{TurnError, TurnService};
 
@@ -18,12 +19,13 @@ pub struct McpCaps {
     inner: std::sync::Mutex<HashMap<String, CapEntry>>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct CapEntry {
     lead: SessionId,
     turn: Option<TurnId>,
     scope: McpScope,
     cross_session: u32,
+    heard: Heard,
 }
 
 impl std::fmt::Debug for McpCaps {
@@ -57,6 +59,7 @@ impl McpCaps {
                 turn: None,
                 scope,
                 cross_session: 0,
+                heard: Heard::default(),
             },
         );
         cap
@@ -111,6 +114,15 @@ impl McpCaps {
             .unwrap_or(BrowserAccess::None)
     }
 
+    pub(crate) fn builds(&self, session: SessionId) -> bool {
+        let guard = lock_caps(&self.inner);
+        let mut live = guard
+            .values()
+            .filter(|entry| entry.lead == session)
+            .peekable();
+        live.peek().is_some() && live.all(|entry| entry.scope.allows_build())
+    }
+
     pub fn bump_cross_session(&self, cap: &McpCap) -> u32 {
         lock_caps(&self.inner)
             .get_mut(cap.as_str())
@@ -118,6 +130,19 @@ impl McpCaps {
                 entry.cross_session = entry.cross_session.saturating_add(1);
                 entry.cross_session
             })
+    }
+
+    pub(crate) fn heard(&self, cap: &McpCap) -> Heard {
+        lock_caps(&self.inner)
+            .get(cap.as_str())
+            .map(|entry| entry.heard.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn note_heard(&self, cap: &McpCap, note: impl FnOnce(&mut Heard)) {
+        if let Some(entry) = lock_caps(&self.inner).get_mut(cap.as_str()) {
+            note(&mut entry.heard);
+        }
     }
 
     pub fn revoke_turn(&self, turn: TurnId) {
@@ -186,6 +211,14 @@ impl HeadTurns for DaemonHeadTurns {
 
     fn lead_running<'a>(&'a self, lead: SessionId) -> forge_hydra::BoxFuture<'a, bool> {
         Box::pin(async move { self.turns.session_running(lead).await })
+    }
+
+    fn lead_turn<'a>(&'a self, lead: SessionId) -> forge_hydra::BoxFuture<'a, Option<TurnId>> {
+        Box::pin(async move { self.turns.session_turn(lead).await })
+    }
+
+    fn checkout_running<'a>(&'a self, project: ProjectId) -> forge_hydra::BoxFuture<'a, bool> {
+        Box::pin(async move { self.turns.checkout_running(project).await })
     }
 }
 

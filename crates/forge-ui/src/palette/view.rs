@@ -196,7 +196,7 @@ impl Palette {
         let shown = crate::kit::popup_area(Id::new("forge-palette"))
             .anchor(
                 Align2::CENTER_TOP,
-                vec2(0.0, theme.sizes.title_bar + theme.space.s6),
+                vec2(0.0, theme.sizes.title_bar + self.drop + theme.space.s6),
             )
             .show(&ctx, |ui| self.paint(ui, theme, &mut out));
         let outside = ctx.input(|input| {

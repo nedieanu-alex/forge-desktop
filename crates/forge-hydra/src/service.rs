@@ -5,12 +5,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use forge_core::agent::{AgentMode, SessionPatch, SessionSettings, StartTurn, TurnId, TurnRow};
-use forge_core::engine::TurnEnd;
+use forge_core::engine::{TurnAnswer, TurnEnd};
 use forge_core::hydra::{
     Access, Actor, CreateHead, HeadCall, HeadDiff, HeadDiffFile, HeadError, HeadEvent, HeadId,
     HeadPhase, HeadRecord, HeadReply, HeadSlug, HeadSummary, HeadsView, MergeOutcome, MergeRefused,
-    NewHead, NewNotice, Notice, NoticeKind, PairLibraries, PairLibrary, RoleDef, WaitHeads,
-    WaitMode, WaitResult, authorize, derive_phase, role,
+    NewHead, NewNotice, Notice, NoticeKind, PairLibraries, PairLibrary, ReportedHead, RoleDef,
+    WaitHeads, WaitMode, WaitResult, authorize, derive_phase, role,
 };
 use forge_core::{NewEvent, ProjectId, SessionId, Topic, now_ms};
 use forge_git::{AddOutcome, EscapeAudit, MergeResult, Worktrees};
@@ -19,7 +19,15 @@ use forge_paths::project::ProjectDirs;
 use forge_store::{Store, StoreError};
 use tokio::sync::{Mutex, mpsc, watch};
 
+const DEFAULT_WAIT_S: u32 = 45;
+const MAX_WAIT_S: u32 = 240;
+const LAST_MESSAGE_CHARS: usize = 4096;
+const EVENT_PAGE: usize = 2_000;
+const ESCAPED: &str = "files outside the head's folder, or the repository's shared git data, changed while it worked. The head may have done it, or the person working in the project. Only the person can tell: ask them to look at its diff, and if the change was theirs, to close the head, which keeps its branch, and merge that branch with git";
+
 pub type BoxFuture<'a, T> = Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+pub type CheckoutHook = Arc<dyn Fn(PathBuf) -> BoxFuture<'static, ()> + Send + Sync>;
 
 /// Publishes durable head events. Implemented by the daemon's event hub.
 pub trait HeadEventSink: Send + Sync {
@@ -57,6 +65,8 @@ pub trait HeadTurns: Send + Sync {
     /// A counter bumped whenever any daemon turn reaches terminal bookkeeping.
     fn ended(&self) -> watch::Receiver<u64>;
     fn lead_running<'a>(&'a self, lead: SessionId) -> BoxFuture<'a, bool>;
+    fn lead_turn<'a>(&'a self, lead: SessionId) -> BoxFuture<'a, Option<TurnId>>;
+    fn checkout_running<'a>(&'a self, project: ProjectId) -> BoxFuture<'a, bool>;
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -88,7 +98,7 @@ fn refusal(reason: &MergeRefused) -> String {
             files.join(", ")
         ),
         MergeRefused::NotSettled => "the head is still running; wait for it or stop it".to_owned(),
-        MergeRefused::Escaped => "the head wrote outside its folder".to_owned(),
+        MergeRefused::Escaped => ESCAPED.to_owned(),
         MergeRefused::TreeBusy => {
             "another turn is changing this project; merge when it ends".to_owned()
         }
@@ -135,6 +145,8 @@ struct Inner {
     events: Arc<dyn HeadEventSink>,
     library: Arc<dyn PairLibraries>,
     live: Mutex<HashMap<HeadId, LiveHead>>,
+    trees: Mutex<()>,
+    reported: Mutex<HashMap<HeadId, Option<TurnId>>>,
     progress: watch::Sender<u64>,
     restart_tx: mpsc::UnboundedSender<(HeadRecord, String)>,
 }
@@ -176,6 +188,8 @@ impl HeadService {
             events,
             library,
             live: Mutex::new(HashMap::new()),
+            trees: Mutex::new(()),
+            reported: Mutex::new(HashMap::new()),
             progress,
             restart_tx,
         });
@@ -318,7 +332,7 @@ impl HeadService {
             .count();
         if live_count >= usize::from(pair.max_heads) {
             return Err(HeadServiceError::Refused(format!(
-                "pair allows {} heads; wait or close one",
+                "pair allows {} heads, and a finished or merged head counts until it is closed; subagent_close one you need nothing more from, then create this one",
                 pair.max_heads
             )));
         }
@@ -500,9 +514,9 @@ impl HeadService {
             return Err(HeadServiceError::Refused("head is closed".to_owned()));
         }
         if self.is_escaped(rec.id).await {
-            return Err(HeadServiceError::Refused(
-                "escaped heads cannot be resumed; close the head".to_owned(),
-            ));
+            return Err(HeadServiceError::Refused(format!(
+                "escaped heads cannot be resumed: {ESCAPED}"
+            )));
         }
         let busy = self
             .inner
@@ -552,8 +566,11 @@ impl HeadService {
     }
 
     async fn wait(&self, lead: SessionId, wait: WaitHeads) -> Result<WaitResult, HeadServiceError> {
-        let budget = Duration::from_secs(u64::from(wait.budget_s.unwrap_or(45).min(55)));
+        let budget = Duration::from_secs(u64::from(
+            wait.budget_s.unwrap_or(DEFAULT_WAIT_S).min(MAX_WAIT_S),
+        ));
         let started = Instant::now();
+        let asked_by = self.inner.turns.lead_turn(lead).await;
         let mut progress = self.inner.progress.subscribe();
         loop {
             let mut records = store_call(&self.inner.store, move |s| s.heads(lead)).await?;
@@ -565,38 +582,82 @@ impl HeadService {
                 }
                 let wanted: BTreeSet<_> = ids.iter().copied().collect();
                 records.retain(|rec| wanted.contains(&rec.id));
+            } else {
+                records.retain(|rec| rec.closed_ms.is_none());
             }
             let mut rows = Vec::new();
             for rec in &records {
                 rows.push((rec.clone(), self.head_row(rec).await?));
             }
-            let settled_rows: Vec<_> = rows
-                .iter()
-                .filter(|(_, row)| row.phase != HeadPhase::Running)
-                .cloned()
-                .collect();
-            let pending: Vec<_> = rows
-                .iter()
-                .filter(|(_, row)| row.phase == HeadPhase::Running)
-                .map(|(_, row)| row.id)
-                .collect();
+            let mut settled_rows = Vec::new();
+            let mut again = Vec::new();
+            let mut reported = Vec::new();
+            let mut pending = Vec::new();
+            for (rec, row) in &rows {
+                let session = rec.session;
+                let turns = store_call(&self.inner.store, move |s| s.turns(session)).await?;
+                let last = turns.last();
+                if row.phase == HeadPhase::Running
+                    || last.is_some_and(|turn| turn.ended_ms.is_none())
+                {
+                    pending.push(row.id);
+                    continue;
+                }
+                let turn = last.map(|turn| turn.id);
+                let known = self.inner.reported.lock().await.get(&rec.id) == Some(&turn);
+                let settled = (rec.clone(), row.clone(), turn);
+                if !known {
+                    settled_rows.push(settled);
+                } else if wait.ids.is_some() {
+                    again.push(settled);
+                } else {
+                    reported.push(ReportedHead {
+                        id: rec.id,
+                        phase: row.phase,
+                    });
+                }
+            }
+            if wait.mode == WaitMode::Any && !pending.is_empty() {
+                reported.extend(again.iter().map(|(rec, row, _)| ReportedHead {
+                    id: rec.id,
+                    phase: row.phase,
+                }));
+            } else {
+                settled_rows.extend(again);
+                settled_rows.sort_by_key(|(rec, _, _)| rec.id);
+            }
             let done = match wait.mode {
-                WaitMode::Any => !settled_rows.is_empty(),
+                WaitMode::Any => !settled_rows.is_empty() || pending.is_empty(),
                 WaitMode::All => pending.is_empty(),
             };
             let timed_out = !done && started.elapsed() >= budget;
+            let mut settled = Vec::new();
+            let mut now_known = Vec::new();
             if done || timed_out {
-                let mut settled = Vec::new();
-                for (rec, row) in settled_rows {
+                for (rec, row, turn) in settled_rows {
                     settled.push(HeadSummary {
-                        last_message: self.last_message(rec.session).await,
+                        last_message: self.last_message(&rec).await?,
                         files: self.live_files(rec.id).await,
                         row,
                     });
+                    now_known.push((rec.id, turn));
                 }
+            }
+            if asked_by.is_some() && self.inner.turns.lead_turn(lead).await != asked_by {
+                return Ok(WaitResult {
+                    settled: Vec::new(),
+                    reported,
+                    pending,
+                    timed_out: true,
+                    notices: Vec::new(),
+                });
+            }
+            if done || timed_out {
                 let notices = self.take_notices(lead).await?;
+                self.inner.reported.lock().await.extend(now_known);
                 return Ok(WaitResult {
                     settled,
+                    reported,
                     pending,
                     timed_out,
                     notices,
@@ -655,6 +716,8 @@ impl HeadService {
             )
             .await?;
         let tip = self.inner.git.tip(&worktree).await?;
+        let trees = self.inner.trees.lock().await;
+        let watched = self.stop_watching(&project_root).await;
         let result = forge_git::merge_head(
             &self.inner.git,
             &project_root,
@@ -662,6 +725,10 @@ impl HeadService {
             rec.merged_tip.as_deref(),
         )
         .await?;
+        if !matches!(result, MergeResult::Merged(_)) {
+            self.watch_again(watched).await;
+        }
+        drop(trees);
         let outcome = match result {
             MergeResult::Merged(applied) => {
                 let tip_for_patch = tip.clone();
@@ -727,10 +794,12 @@ impl HeadService {
             self.wait_processed(rec.id, Duration::from_secs(5)).await;
         }
         let rec = store_call(&self.inner.store, move |s| s.head(rec.id)).await?;
+        let trees = self.inner.trees.lock().await;
         if let Some(branch) = &rec.branch {
             let project_root = self.lead_project_root(rec.lead).await?;
             let dirs = ProjectDirs::open(&project_root)?;
             let worktree = dirs.head_worktree(rec.slug.as_str());
+            self.stop_watching(&worktree).await;
             if worktree.exists() {
                 let _ = self
                     .inner
@@ -760,6 +829,7 @@ impl HeadService {
                 std::fs::remove_dir_all(scratch)?;
             }
         }
+        drop(trees);
         let closed_at = now_ms();
         store_call(&self.inner.store, move |s| {
             s.update_head(
@@ -916,7 +986,9 @@ impl HeadService {
                 .clone()
                 .map(forge_core::acp::AcpSelection::new),
         };
+        let trees = self.inner.trees.lock().await;
         let audit = if edit {
+            self.stop_watching(&cwd).await;
             Some(self.capture_audit(&rec, &project_root).await?)
         } else {
             None
@@ -939,6 +1011,7 @@ impl HeadService {
             entry.phase = HeadPhase::Running;
             entry.now = Some("starting".to_owned());
         }
+        drop(trees);
         self.bump_progress();
         let inner = Arc::clone(&self.inner);
         let head = rec.id;
@@ -953,6 +1026,55 @@ impl HeadService {
             tracing::warn!(%err, "head running phase could not be published");
         }
         Ok(turn)
+    }
+
+    pub fn checkout_hook(&self) -> CheckoutHook {
+        let inner = Arc::downgrade(&self.inner);
+        Arc::new(move |checkout| {
+            let inner = inner.clone();
+            Box::pin(async move {
+                if let Some(inner) = inner.upgrade() {
+                    let service = HeadService { inner };
+                    let _trees = service.inner.trees.lock().await;
+                    service.stop_watching(&checkout).await;
+                }
+            })
+        })
+    }
+
+    pub async fn change_checkout<T, E>(
+        &self,
+        checkout: &Path,
+        change: impl Future<Output = Result<T, E>>,
+    ) -> Result<T, E> {
+        let _trees = self.inner.trees.lock().await;
+        let watched = self.stop_watching(checkout).await;
+        let changed = change.await;
+        if changed.is_err() {
+            self.watch_again(watched).await;
+        }
+        changed
+    }
+
+    async fn stop_watching(&self, tree: &Path) -> Vec<(HeadId, EscapeAudit)> {
+        let mut live = self.inner.live.lock().await;
+        let mut watched = Vec::new();
+        for (head, state) in live.iter_mut() {
+            if let Some(audit) = state.audit.as_mut() {
+                watched.push((*head, audit.clone()));
+                audit.forget(tree);
+            }
+        }
+        watched
+    }
+
+    async fn watch_again(&self, watched: Vec<(HeadId, EscapeAudit)>) {
+        let mut live = self.inner.live.lock().await;
+        for (head, before) in watched {
+            if let Some(audit) = live.get_mut(&head).and_then(|state| state.audit.as_mut()) {
+                *audit = before;
+            }
+        }
     }
 
     async fn capture_audit(
@@ -981,7 +1103,10 @@ impl HeadService {
                 }
             }
         }
-        if !self.inner.turns.lead_running(rec.lead).await {
+        let lead = rec.lead;
+        let row = store_call(&self.inner.store, move |s| s.session_row(lead)).await?;
+        let project = row.session.project;
+        if !self.inner.turns.checkout_running(project).await {
             paths.push(project_root.to_path_buf());
         }
         Ok(EscapeAudit::capture(&self.inner.git, project_root, &paths).await?)
@@ -1188,29 +1313,26 @@ impl HeadService {
             .is_some_and(|value| value == "1")
     }
 
-    async fn last_message(&self, session: SessionId) -> String {
-        let events = store_call(&self.inner.store, move |s| {
-            s.events_after(None, Some(&Topic::session(session)), 500)
-        })
-        .await
-        .unwrap_or_default();
-        let mut text = String::new();
-        for event in events {
-            if let Ok(engine) =
-                serde_json::from_value::<forge_core::engine::EngineEvent>(event.payload)
-            {
-                match engine {
-                    forge_core::engine::EngineEvent::TextDelta { text: delta } => {
-                        text.push_str(&delta)
-                    }
-                    forge_core::engine::EngineEvent::TextFinal { text: final_text } => {
-                        text = final_text
-                    }
-                    _ => {}
-                }
-            }
+    async fn last_message(&self, rec: &HeadRecord) -> Result<String, HeadServiceError> {
+        let session = rec.session;
+        let text = store_call(&self.inner.store, move |s| last_answer(s, session)).await?;
+        if text.chars().count() <= LAST_MESSAGE_CHARS {
+            return Ok(text);
         }
-        text.chars().take(4096).collect()
+        let shown: String = text.chars().take(LAST_MESSAGE_CHARS).collect();
+        let rest = if rec.closed_ms.is_none() {
+            format!("ask head {} for the rest with subagent_send", rec.id.0)
+        } else {
+            let turns = store_call(&self.inner.store, move |s| s.turns(session)).await?;
+            let turn = turns.last().map_or(0, |turn| turn.n);
+            format!(
+                "the head is closed; forge_read(\"session.transcript\", {{\"session\": {}, \"full_turn\": {turn}}}) has all of it",
+                session.0
+            )
+        };
+        Ok(format!(
+            "{shown}… (cut at {LAST_MESSAGE_CHARS} characters; {rest})"
+        ))
     }
 
     async fn publish(&self, event: HeadEvent, lead: SessionId) -> Result<(), HeadServiceError> {
@@ -1249,6 +1371,32 @@ impl HeadService {
             .progress
             .send_modify(|value| *value = value.wrapping_add(1));
     }
+}
+
+fn last_answer(store: &dyn Store, session: SessionId) -> Result<String, StoreError> {
+    let topic = Topic::session(session);
+    let mut after = None;
+    let mut answer = TurnAnswer::default();
+    loop {
+        let events = store.events_after(after, Some(&topic), EVENT_PAGE)?;
+        let full = events.len() == EVENT_PAGE;
+        after = events.last().map(|event| event.seq).or(after);
+        for event in events {
+            match event.kind.as_str() {
+                "turn.started" => answer = TurnAnswer::default(),
+                "engine.text_delta" | "engine.text_final" | "engine.tool_call_started" => {
+                    if let Ok(engine) = serde_json::from_value(event.payload) {
+                        answer.feed(&engine);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !full {
+            break;
+        }
+    }
+    Ok(answer.text().to_owned())
 }
 
 fn repository_notice(prepared: &forge_git::PreparedRepo) -> String {
@@ -1354,12 +1502,16 @@ async fn monitor_turn(inner: Arc<Inner>, head: HeadId, session: SessionId, turn:
     }
 }
 
+async fn watched(inner: &Inner, head: HeadId) -> Option<EscapeAudit> {
+    let live = inner.live.lock().await;
+    live.get(&head).and_then(|state| state.audit.clone())
+}
+
 async fn finish_edit_turn(
     inner: &Inner,
     rec: &HeadRecord,
     turn_n: u32,
     mut escaped: bool,
-    audit: Option<EscapeAudit>,
 ) -> Result<(bool, (u32, u32, u32, Vec<String>)), HeadServiceError> {
     let lead = rec.lead;
     let lead_row = store_call(&inner.store, move |s| s.session_row(lead)).await?;
@@ -1378,9 +1530,14 @@ async fn finish_edit_turn(
     let worktree = dirs.head_worktree(rec.slug.as_str());
     let message = format!("forge: head {} turn {}", rec.slug.as_str(), turn_n);
     inner.git.finalize_commit(&worktree, &message).await?;
-    if let Some(audit) = audit {
-        let report = audit.compare(&inner.git).await?;
+    while let Some(audit) = watched(inner, rec.id).await {
+        let compared = audit.compare(&inner.git).await;
+        if watched(inner, rec.id).await.as_ref() != Some(&audit) {
+            continue;
+        }
+        let report = compared?;
         escaped = escaped || report.git_metadata_changed || !report.escaped_paths.is_empty();
+        break;
     }
     let stats = refresh_stats(inner, rec, &project_root, &worktree).await?;
     Ok((escaped, stats))
@@ -1440,7 +1597,7 @@ async fn process_turn_end(
     head: HeadId,
     row: TurnRow,
 ) -> Result<(), HeadServiceError> {
-    let (audit, mut escaped) = {
+    let mut escaped = {
         let mut live_guard = inner.live.lock().await;
         let Some(live) = live_guard.get_mut(&head) else {
             return Ok(());
@@ -1448,7 +1605,7 @@ async fn process_turn_end(
         if live.turn == Some(row.id) {
             live.turn = None;
         }
-        (live.audit.clone(), live.escaped)
+        live.escaped
     };
     let rec = match store_call(&inner.store, move |s| s.head(head)).await {
         Ok(rec) => rec,
@@ -1463,7 +1620,7 @@ async fn process_turn_end(
     let edit = rec.branch.is_some();
     let mut stats = (0_u32, 0_u32, 0_u32, Vec::<String>::new());
     if edit {
-        match finish_edit_turn(&inner, &rec, row.n, escaped, audit).await {
+        match finish_edit_turn(&inner, &rec, row.n, escaped).await {
             Ok((found_escape, found_stats)) => {
                 escaped = found_escape;
                 stats = found_stats;
@@ -1526,7 +1683,7 @@ async fn process_turn_end(
             &inner,
             HeadEvent::Escape {
                 head,
-                reason: "a write outside the head worktree or shared git metadata changed"
+                reason: "files outside its folder or shared git data changed while it worked"
                     .to_owned(),
             },
             rec.lead,
@@ -1537,9 +1694,10 @@ async fn process_turn_end(
             &rec,
             NoticeKind::Escaped,
             format!(
-                "Head {} ({}) wrote outside its fence; merge is refused. Close the head or inspect its branch.",
+                "Head {} ({}) is marked escaped and its merge is refused: {ESCAPED}. Its work is committed on {}.",
                 rec.id.0,
-                rec.role.as_str()
+                rec.role.as_str(),
+                rec.branch.as_deref().unwrap_or("no branch")
             ),
         )
         .await?;
@@ -1755,10 +1913,11 @@ fn head_intro(def: &RoleDef, slug: &HeadSlug, edit: bool) -> String {
         )
     };
     format!(
-        "{placement}\n\nYour role is `{}` ({}). The user wrote these role instructions:\n{}\n\nAnswer the lead concisely with files changed, verification and anything left undone.",
+        "{placement}\n\nYour role is `{}` ({}). The user wrote these role instructions:\n{}\n\n{}",
         def.id.as_str(),
         def.label,
-        forge_core::hydra::cap_role_prompt(&def.prompt)
+        forge_core::hydra::cap_role_prompt(&def.prompt),
+        crate::prompt::report_line(edit)
     )
 }
 

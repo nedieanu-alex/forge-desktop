@@ -69,7 +69,7 @@ pub const LINK_PROJECT: &str = "Link a project\u{2026}";
 pub const MONITOR_NOTE: &str = "No agent fixes here: this site has no linked project, so there is no source code for an agent to change. Send the findings to whoever owns the site, or link a project to get fix branches.";
 pub const AUTOMATIONS_HEAD: &str = "Automations for this site";
 pub const AUTOMATIONS_NOTE: &str =
-    "Workflows that touch this site run from Automations. Audits also run from this screen.";
+    "Automations that touch this site run from Automations. Audits also run from this screen.";
 pub const HOW_FIXES_LAND: &str = "How fixes land";
 pub const HOW_FIXES_BODY: &str = "Nothing is ever pushed to your live site. Each fix is a branch in the linked repo that an agent session works on; you review and merge it yourself.";
 pub const MONITOR_HEAD: &str = "Monitor only";

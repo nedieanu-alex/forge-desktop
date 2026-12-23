@@ -168,15 +168,7 @@ fn show_body(ui: &mut Ui, theme: &Theme, state: &mut QuestionUi, width: f32) -> 
     ui.painter().galley(egui::pos2(left, y), asked, c.text);
     y += asked_height + theme.space.s4;
     let radio = |ui: &Ui, centre: egui::Pos2, on: bool| {
-        ui.painter().circle_stroke(
-            centre,
-            theme.sizes.radio / 2.0,
-            Stroke::new(1.5, if on { c.accent } else { c.text_disabled }),
-        );
-        if on {
-            ui.painter()
-                .circle_filled(centre, theme.sizes.radio_dot / 2.0, c.accent);
-        }
+        crate::kit::radio(ui.painter(), theme, centre, on);
     };
     let count = state.question.options.len();
     let moved = std::mem::take(&mut state.reveal);

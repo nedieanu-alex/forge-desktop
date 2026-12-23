@@ -14,6 +14,9 @@ pub enum EditorCall {
         project: ProjectId,
         op: FileOp,
     },
+    Saved {
+        project: ProjectId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,4 +42,6 @@ pub enum FileOp {
 pub enum EditorReply {
     Asked { event: EventSeq },
     FileDone { event: EventSeq },
+    Noted,
+    Unavailable { why: String },
 }

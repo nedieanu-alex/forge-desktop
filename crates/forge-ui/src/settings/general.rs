@@ -250,6 +250,7 @@ fn show_startup(
     theme: &Theme,
 ) {
     kit::heading(ui, theme, "Start-up");
+    ui.add_space(theme.space.s10);
     let button = kit::Btn::new("general.language", "English").disabled(ENGLISH_ONLY);
     let width = button.natural_width(ui, theme)
         + kit::text_width(ui, ENGLISH_ONLY, font_regular(theme.text.meta))
@@ -322,6 +323,7 @@ fn show_notifications(
     theme: &Theme,
 ) {
     kit::heading(ui, theme, "Notifications");
+    ui.add_space(theme.space.s10);
     let mut flip = None;
     let rows = [
         (
@@ -334,8 +336,8 @@ fn show_notifications(
         (
             NOTIFY_NEEDS_YOU,
             "general.notify.needs_you",
-            "Tell me when an agent needs me",
-            "An approval or an answer is waiting, in any project.",
+            "Tell me when something needs me",
+            "An approval or an answer is waiting, or an automation failed, in any project.",
             !state.notify_needs_you_off,
         ),
     ];
@@ -385,6 +387,7 @@ fn show_files(
     theme: &Theme,
 ) {
     kit::heading(ui, theme, "Where Forge keeps files");
+    ui.add_space(theme.space.s10);
     let data_path = state
         .data_dir
         .as_ref()
@@ -680,6 +683,7 @@ fn show_logging(
     theme: &Theme,
 ) {
     kit::heading(ui, theme, "Logging");
+    ui.add_space(theme.space.s10);
     let options = [("normal", "Normal"), ("detailed", "Detailed")];
     let width = 2.0
         + options

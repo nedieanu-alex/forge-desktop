@@ -25,7 +25,7 @@ pub const DELETE_TITLE: &str = "Delete this automation?";
 pub const DELETE_BODY: &str = "The file and its run history are removed. This cannot be undone.";
 pub const STOP_BODY: &str = "The run's processes are stopped. If the rollback rule covers the step it reached, the rollback runs.";
 pub const DISCARD_TITLE: &str = "Discard changes?";
-pub const DISCARD_BODY: &str = "Your edits to the workflow file are not saved. Nothing is saved on its own; discarding drops them.";
+pub const DISCARD_BODY: &str = "Your edits to this automation will be lost.";
 pub const LOST_TITLE: &str = "Save and drop part of the file?";
 pub const LOST_BODY: &str = "Saving from the form writes the file again and leaves this out:";
 pub const TOUCHES_NOTE: &str = "Forge refuses a step that reaches anything not listed here.";
@@ -180,7 +180,7 @@ fn turn_on(
             theme.text.dense,
         );
         match view {
-            None => kit::muted(ui, theme, "Reading the workflow\u{2026}"),
+            None => kit::muted(ui, theme, "Reading the automation\u{2026}"),
             Some(view) => {
                 let touches = &view.row.touches;
                 ui.horizontal_wrapped(|ui| {
@@ -233,7 +233,7 @@ fn turn_on(
         let off = if busy {
             Some("turning on")
         } else if view.is_none() {
-            Some("reading the workflow")
+            Some("reading the automation")
         } else {
             None
         };
@@ -315,7 +315,12 @@ fn inputs(
 ) {
     modal(ui, theme, "automations.inputs", width(theme), |ui| {
         title(ui, theme, &format!("Run {name}"));
-        kit::muted_sized(ui, theme, "This workflow asks for input.", theme.text.dense);
+        kit::muted_sized(
+            ui,
+            theme,
+            "This automation asks for input.",
+            theme.text.dense,
+        );
         for (index, field) in fields.iter_mut().enumerate() {
             label(
                 ui,

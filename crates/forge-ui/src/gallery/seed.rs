@@ -46,6 +46,7 @@ fn settings() -> Value {
         setting("automations.webhook", json!(false), true),
         setting("automations.webhook_port", json!(47615), true),
         setting("crash.keep", json!(10), false),
+        setting("pc.control", json!(true), true),
     ]})
 }
 

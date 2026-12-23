@@ -20,6 +20,7 @@ use super::library::{
     SKILL_REMOVE, SKILL_RESTORE, SKILL_SAVE,
 };
 use super::mcp::{self, MCP_SERVER_ADD, MCP_SERVER_ENABLE, MCP_SERVER_INSTALL, MCP_SERVER_REMOVE};
+use super::pc::{self, PC_USE};
 use super::planner::{self, PLANNER_CARD_BRIEF};
 use super::plugins::{
     self, DynamicAction, PLUGIN_ENABLE, PLUGIN_INSTALL, PLUGIN_REMOVE, PLUGIN_RESTART,
@@ -256,6 +257,7 @@ pub const NEVER_RULED_SETUP: &[&str] = &[
     ENGINE_AGENT_ADD,
     INDEX_INSTALL,
     INSTALL_MOVE,
+    PC_USE,
 ];
 
 const NEVER_RULED_RUNS: &[&str] = &[
@@ -309,6 +311,7 @@ pub const SETUP_ASKS: &[&str] = &[
     INDEX_INSTALL,
     ENGINE_AGENT_ADD,
     ENGINE_AGENT_REMOVE,
+    PC_USE,
 ];
 
 pub fn asks_always(id: &str) -> bool {
@@ -520,6 +523,7 @@ pub fn has_intent(id: &str) -> bool {
             | INSTALL_REMOVE
             | INSTALL_MOVE
             | UPDATES_CHECK
+            | PC_USE
             | USAGE_LIMITS_REFRESH
             | SKILL_SAVE
             | SKILL_REMOVE
@@ -619,6 +623,7 @@ pub fn intent(spec: &ActionSpec, input: &Value, ctx: &BindCtx) -> Intent {
             plugins::setup_intent(spec.id, input)
         }
         INDEX_INSTALL => index::install_intent(),
+        PC_USE => pc::use_intent(input),
         ENGINE_AGENT_ADD => engines::agent_add_intent(input),
         ENGINE_AGENT_REMOVE => engines::agent_remove_intent(input),
         THEME_REMOVE | INSTALL_REMOVE | INSTALL_MOVE | UPDATES_CHECK | SKILL_SAVE
@@ -756,6 +761,11 @@ pub fn rule_refusal(action: &str) -> Option<String> {
         return Some(format!(
             "`{}` is for people only, and no rule lets an agent do it",
             spec.id
+        ));
+    }
+    if spec.id == PC_USE {
+        return Some(format!(
+            "`{PC_USE}` lets an agent work in another program on this PC, so it asks every time and no rule covers it"
         ));
     }
     if NEVER_RULED_SETUP.contains(&spec.id) {
@@ -1221,7 +1231,7 @@ pub fn still_waiting(view: &ApprovalView) -> SurfaceError {
             cut(&view.intent.what, WHAT_CHARS)
         ),
         Some(format!(
-            "forge_wait([\"{APPROVAL_DECIDED}\"], 55) brings the answer and the result; the request expires when your turn ends"
+            "forge_wait([\"{APPROVAL_DECIDED}\"]) brings the answer and the result; the request expires when your turn ends"
         )),
     )
 }
@@ -1256,6 +1266,13 @@ pub fn allowed(view: &ApprovalView, outcome: ActOutcome) -> ActOutcome {
     }
 }
 
+pub fn with_undo(outcome: &ActOutcome) -> String {
+    match &outcome.undo {
+        Some(undo) => format!("{}\nundo: {undo}", outcome.text),
+        None => outcome.text.clone(),
+    }
+}
+
 fn lower_first(text: &str) -> String {
     let mut chars = text.chars();
     match chars.next() {
@@ -1270,8 +1287,15 @@ pub fn allowed_notice(view: &ApprovalView, result: &Result<ActOutcome, SurfaceEr
     {
         return format!("You allowed {} to {asked}", view.asker.short());
     }
+    if result.is_ok() && view.action == super::pc::PC_USE {
+        let what = lower_first(&view.intent.what);
+        return format!("You allowed: {what} ({})", view.asker.short());
+    }
     let done = match result {
-        Ok(outcome) => format!("{} {}", view.asker.short(), outcome.text),
+        Ok(outcome) => {
+            let for_agents = outcome.text.find("\nnext: ").unwrap_or(outcome.text.len());
+            format!("{} {}", view.asker.short(), &outcome.text[..for_agents])
+        }
         Err(err) => format!("it failed: {}", err.message),
     };
     format!(

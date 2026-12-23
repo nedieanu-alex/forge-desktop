@@ -13,9 +13,11 @@ use forge_core::acp::{AgentId, UserAgent};
 use forge_core::agent::{SessionPatch, StartTurn, TurnId};
 use forge_core::hydra::HeadCall;
 use forge_core::index::IndexCall;
+use forge_core::ipc_editor::EditorCall;
 use forge_core::ipc_evidence::EvidenceCall;
 use forge_core::ipc_health::HealthCall;
 use forge_core::ipc_m8::{LibraryCall, ThemeCall, VaultCall};
+use forge_core::ipc_pc::PcCall;
 use forge_core::ipc_plugins::PluginCall;
 use forge_core::ipc_remote::RemoteCall;
 use forge_core::ipc_repo::RepoRequest;
@@ -61,6 +63,14 @@ enum LinkCommand {
         project: ProjectId,
     },
     CreateSession {
+        id: PortCommandId,
+        project: ProjectId,
+    },
+    Assistant {
+        id: PortCommandId,
+        project: ProjectId,
+    },
+    AssistantOpen {
         id: PortCommandId,
         project: ProjectId,
     },
@@ -155,6 +165,9 @@ enum LinkCommand {
     },
     SaveUiState {
         json: String,
+    },
+    FilesSaved {
+        project: ProjectId,
     },
     TermOpen {
         id: PortCommandId,
@@ -259,6 +272,10 @@ enum LinkCommand {
         id: PortCommandId,
         call: HealthCall,
     },
+    Pc {
+        id: PortCommandId,
+        call: PcCall,
+    },
 }
 
 impl LinkCommand {
@@ -268,7 +285,10 @@ impl LinkCommand {
             LinkCommand::OpenProject { .. } => PortOperation::OpenProject,
             LinkCommand::ListProjects { .. } => PortOperation::ListProjects,
             LinkCommand::ListSessions { .. } => PortOperation::ListSessions,
-            LinkCommand::CreateSession { .. } => PortOperation::CreateSession,
+            LinkCommand::CreateSession { .. } | LinkCommand::AssistantOpen { .. } => {
+                PortOperation::CreateSession
+            }
+            LinkCommand::Assistant { .. } => PortOperation::Assistant,
             LinkCommand::StartTurn { .. } => PortOperation::StartTurn,
             LinkCommand::InterruptTurn { .. } => PortOperation::InterruptTurn,
             LinkCommand::Goal { .. } => PortOperation::Goal,
@@ -298,6 +318,7 @@ impl LinkCommand {
             LinkCommand::SaveProjectSeen { .. } => PortOperation::SaveProjectSeen,
             LinkCommand::LoadUiState { .. } => PortOperation::LoadUiState,
             LinkCommand::SaveUiState { .. } => PortOperation::SaveUiState,
+            LinkCommand::FilesSaved { .. } => PortOperation::View,
             LinkCommand::TermOpen { .. } => PortOperation::TermOpen,
             LinkCommand::TermClose { .. } => PortOperation::TermClose,
             LinkCommand::TermList { .. } => PortOperation::TermList,
@@ -322,6 +343,7 @@ impl LinkCommand {
             LinkCommand::Workflow { .. } => PortOperation::Workflow,
             LinkCommand::Remote { .. } => PortOperation::Remote,
             LinkCommand::Health { .. } => PortOperation::Health,
+            LinkCommand::Pc { .. } => PortOperation::Pc,
         }
     }
 
@@ -332,6 +354,8 @@ impl LinkCommand {
             | LinkCommand::ListProjects { id }
             | LinkCommand::ListSessions { id, .. }
             | LinkCommand::CreateSession { id, .. }
+            | LinkCommand::Assistant { id, .. }
+            | LinkCommand::AssistantOpen { id, .. }
             | LinkCommand::StartTurn { id, .. }
             | LinkCommand::InterruptTurn { id, .. }
             | LinkCommand::Goal { id, .. }
@@ -367,6 +391,7 @@ impl LinkCommand {
             | LinkCommand::Workflow { id, .. }
             | LinkCommand::Remote { id, .. }
             | LinkCommand::Health { id, .. }
+            | LinkCommand::Pc { id, .. }
             | LinkCommand::AgentList { id, .. }
             | LinkCommand::LoadWorkspace { id, .. }
             | LinkCommand::ListWorkspaces { id }
@@ -379,6 +404,7 @@ impl LinkCommand {
             | LinkCommand::SaveProjectLayout { .. }
             | LinkCommand::SaveProjectSeen { .. }
             | LinkCommand::SaveUiState { .. }
+            | LinkCommand::FilesSaved { .. }
             | LinkCommand::DeleteWorkspace { .. }
             | LinkCommand::SaveWorkspaces => PortCommandId(0),
         }
@@ -656,6 +682,9 @@ impl Interest {
     }
 
     fn admit(&self, event: &Event) -> bool {
+        if event.kind == forge_core::surface::pc::HUB_CHANGED {
+            return true;
+        }
         let Ok(mut guard) = self.0.lock() else {
             return true;
         };
@@ -800,6 +829,14 @@ impl AgentPort for AgentLink {
         self.issue(|id| LinkCommand::CreateSession { id, project })
     }
 
+    fn assistant(&mut self, project: ProjectId) -> PortCommandId {
+        self.issue(|id| LinkCommand::Assistant { id, project })
+    }
+
+    fn assistant_open(&mut self, project: ProjectId) -> PortCommandId {
+        self.issue(|id| LinkCommand::AssistantOpen { id, project })
+    }
+
     fn start_turn(&mut self, start: StartTurn) -> PortCommandId {
         self.issue(|id| LinkCommand::StartTurn { id, start })
     }
@@ -941,6 +978,10 @@ impl AgentPort for AgentLink {
         let _ = self.tx.send(LinkCommand::SaveUiState { json });
     }
 
+    fn files_saved(&mut self, project: ProjectId) {
+        let _ = self.tx.send(LinkCommand::FilesSaved { project });
+    }
+
     fn set_event_interest(&mut self, sessions: Option<Vec<SessionId>>) {
         self.interest.set(sessions);
     }
@@ -1056,6 +1097,10 @@ impl AgentPort for AgentLink {
         self.issue(|id| LinkCommand::Health { id, call })
     }
 
+    fn pc(&mut self, call: PcCall) -> PortCommandId {
+        self.issue(|id| LinkCommand::Pc { id, call })
+    }
+
     fn themes(&mut self, call: ThemeCall) -> PortCommandId {
         self.issue(|id| LinkCommand::Themes { id, call })
     }
@@ -1167,6 +1212,15 @@ async fn worker(
                     }
                     if keeps_order(&command) {
                         let _ = session_saves.send(command);
+                        continue;
+                    }
+                    if let LinkCommand::FilesSaved { project } = command {
+                        let client = Arc::clone(&commands);
+                        tokio::spawn(async move {
+                            if let Err(err) = client.editor(EditorCall::Saved { project }).await {
+                                tracing::warn!(%err, "the service was not told about a saved file");
+                            }
+                        });
                         continue;
                     }
                     if let LinkCommand::LoadTranscript { id, session } = &command {
@@ -1372,6 +1426,26 @@ async fn run_command(client: Arc<Client>, command: LinkCommand, queue: EventQueu
                 .await
                 .map(|session| PortOutcome::SessionCreated { session })
                 .map_err(|e| e.to_string()),
+            LinkCommand::Assistant { project, .. } => client
+                .session(SessionCall::Assistant { project })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|reply| match reply {
+                    SessionReply::Assistant(view) => Ok(PortOutcome::Assistant { project, view }),
+                    SessionReply::Refused(err) => Err(err.to_string()),
+                    other => Err(format!("unexpected session reply: {other:?}")),
+                }),
+            LinkCommand::AssistantOpen { project, .. } => client
+                .session(SessionCall::AssistantOpen { project })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|reply| match reply {
+                    SessionReply::AssistantOpened(session) => {
+                        Ok(PortOutcome::SessionCreated { session: *session })
+                    }
+                    SessionReply::Refused(err) => Err(err.to_string()),
+                    other => Err(format!("unexpected session reply: {other:?}")),
+                }),
             LinkCommand::StartTurn { start, .. } => client
                 .start_turn(start)
                 .await
@@ -1524,6 +1598,7 @@ async fn run_command(client: Arc<Client>, command: LinkCommand, queue: EventQueu
                     before: None,
                     turns: 1,
                     full_turn: None,
+                    from: None,
                 })
                 .await
                 .map_err(|e| e.to_string())
@@ -1627,6 +1702,14 @@ async fn run_command(client: Arc<Client>, command: LinkCommand, queue: EventQueu
                     reply: Box::new(reply),
                 })
                 .map_err(|e| e.to_string()),
+            LinkCommand::Pc { call, .. } => client
+                .pc(call.clone())
+                .await
+                .map(|reply| PortOutcome::Pc {
+                    call,
+                    reply: Box::new(reply),
+                })
+                .map_err(|e| e.to_string()),
             LinkCommand::Health { call, .. } => client
                 .health(call.clone())
                 .await
@@ -1649,6 +1732,7 @@ async fn run_command(client: Arc<Client>, command: LinkCommand, queue: EventQueu
             | LinkCommand::SaveProjectSeen { .. }
             | LinkCommand::LoadUiState { .. }
             | LinkCommand::SaveUiState { .. }
+            | LinkCommand::FilesSaved { .. }
             | LinkCommand::TermSubscribe { .. } => {
                 unreachable!("store-backed commands are answered by the worker")
             }

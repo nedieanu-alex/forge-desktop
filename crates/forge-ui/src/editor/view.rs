@@ -451,13 +451,13 @@ fn show_find_bar(ui: &mut Ui, editor: &mut Editor, theme: &Theme) {
         .stroke(Stroke::new(1.0, c.border_strong))
         .inner_margin(egui::Margin::symmetric(8, 6))
         .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = theme.space.s6;
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("Find")
                         .color(c.text_muted)
                         .size(theme.text.small),
                 );
-                ui.add_space(theme.space.s4);
                 let query = ui.add(
                     egui::TextEdit::singleline(&mut editor.find.query)
                         .desired_width(160.0)
@@ -499,7 +499,7 @@ fn show_find_bar(ui: &mut Ui, editor: &mut Editor, theme: &Theme) {
                 let match_count = editor.find_match_count();
                 if !editor.find.query.is_empty() {
                     ui.label(
-                        RichText::new(format!("{match_count} matches"))
+                        RichText::new(crate::copy::plural(match_count, "match", "matches"))
                             .color(c.text_muted)
                             .size(theme.text.micro),
                     );

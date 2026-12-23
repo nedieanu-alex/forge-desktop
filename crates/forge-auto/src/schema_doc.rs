@@ -37,6 +37,7 @@ steps:               1 to 30, run in order; each has id [a-z0-9_-], optional nam
     browser: {server: web-1, pages: [/, /blog], contains: {/: Welcome}, console_errors: 0}
   - id: seo
     seo: {site: 3, max_errors: 0}
+Forge itself tells the person when a run fails or waits at a gate; no step is needed for that.
 rollback:            runs when a step at or after `after` fails or the run is stopped there
   after: deploy
   steps: [{id: undo, deploy: {ssh: {server: web-1, command: ./rollback.sh}}}]

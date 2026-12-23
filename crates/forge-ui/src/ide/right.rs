@@ -106,7 +106,7 @@ fn agent_panel(ui: &mut Ui, theme: &Theme, state: &mut AgentState, rect: Rect) -
         .find(|row| row.session.id == session_id)
         .map_or("", |row| row.session.title.as_str());
     state.approvals.prepare(Some(session_id), title);
-    state.approvals.limit_to(rect.height());
+    state.approvals.limit_to(rect.height(), None);
     let settings = state
         .sessions
         .iter()
@@ -331,7 +331,7 @@ fn team_message(
         Align2::CENTER_CENTER,
         "\u{2191}",
         font_regular(theme.text.small),
-        c.primary_text,
+        theme.send_ink(can_send),
     );
     let entered = response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
     if (send.clicked() || entered) && can_send {
@@ -392,7 +392,10 @@ pub fn show_right_panel(
         .filter(|lead| *active == RightTab::Team && state.stop_all_off(*lead).is_none());
     let mut stop_all = None;
     if let Some(lead) = stoppable {
-        let stop = Btn::new("team.stop_all", "Stop all").protected().small();
+        let stop = Btn::new("team.stop_all", "Stop all")
+            .danger()
+            .protected()
+            .small();
         let width = stop.natural_width(&strip_ui, theme);
         let at = Rect::from_min_size(
             Pos2::new(

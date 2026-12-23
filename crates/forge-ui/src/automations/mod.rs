@@ -56,14 +56,13 @@ pub const PEOPLE_ONLY_GATE: &str = "people only";
 pub const PEOPLE_ONLY_GATE_PHONE: &str = "people only · also on your phone";
 pub const VIEW_NOTE: &str = "workflows, runs, steps and gates are listed here; read them with workflows and workflow.run, templates with workflow.templates";
 pub const NEEDS_PROJECT: &str = "open a project first";
-pub const NEEDS_TEXT: &str = "describe the workflow first";
-pub const NEEDS_ON: &str = "turn the workflow on first";
-pub const NEEDS_PICK: &str = "pick a workflow first";
+pub const NEEDS_TEXT: &str = "describe the automation first";
+pub const NEEDS_ON: &str = "turn the automation on first";
+pub const NEEDS_PICK: &str = "pick an automation first";
 pub const NEEDS_FIX: &str = "fix its problems first";
 pub const NEEDS_SAVE: &str = "save it first";
 pub const RUN_ACTIVE: &str = "a run is already in progress";
-pub const STALE_RUN: &str =
-    "The workflow file changed since you opened it. Re-open the workflow, check it, then run it";
+pub const STALE_RUN: &str = "The automation file changed since you opened it. Open the automation again, check it, then run it";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Mode {
@@ -451,14 +450,17 @@ pub fn refusal_text(refusal: &WorkflowRefusal) -> String {
             "The file changed since you read it. Reload to see the new version".to_owned()
         }
         WorkflowRefusal::NotOn { state } => {
-            format!("This workflow is {}. Turn it on first", state_label(*state))
+            format!(
+                "This automation is {}. Turn it on first",
+                state_label(*state)
+            )
         }
         WorkflowRefusal::Busy { run } => format!("Run #{} is still running", run.0),
         WorkflowRefusal::NoGate { run, .. } => {
             format!("Run #{} is not waiting at a gate", run.0)
         }
         WorkflowRefusal::OutsideTouches { what } => format!(
-            "{} is outside what this workflow may touch",
+            "{} is outside what this automation may touch",
             clean(what, ERROR_CAP)
         ),
         WorkflowRefusal::Unavailable { reason } => clean(reason, ERROR_CAP),
@@ -607,6 +609,12 @@ impl AutomationsState {
         self.runs.clear();
         self.dirty_list = true;
         self.loaded = self.sample;
+    }
+
+    pub fn open_workflow(&self) -> Option<(ProjectId, &str)> {
+        self.open
+            .as_ref()
+            .map(|(project, slug)| (*project, slug.as_str()))
     }
 
     pub fn select(&mut self, project: ProjectId, slug: WorkflowSlug) {

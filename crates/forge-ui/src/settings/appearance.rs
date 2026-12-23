@@ -575,7 +575,6 @@ pub fn apply(state: &mut State, id: PortCommandId, result: &Result<PortOutcome, 
     }
 }
 
-/// The sentence a person needs, without the error code and the agent's next call.
 fn plain_refusal(message: &str) -> String {
     let said = match refusal_code(message) {
         Some(_) => message.split_once(": ").map_or(message, |(_, rest)| rest),
@@ -848,11 +847,7 @@ fn theme_row(
     let painter = ui.painter();
     let radio = theme.sizes.radio;
     let center = pos2(rect.left() + theme.space.s8 + radio / 2.0, rect.center().y);
-    let ring = if applied { c.text } else { c.line_number };
-    painter.circle_stroke(center, radio / 2.0 - 0.75, Stroke::new(1.5, ring));
-    if applied {
-        painter.circle_filled(center, theme.sizes.radio_dot / 2.0, c.text);
-    }
+    kit::radio(painter, theme, center, applied);
     let mut x = center.x + radio / 2.0 + theme.space.s8;
     let cell = vec2(theme.sizes.theme_cell_w, theme.sizes.theme_cell_h);
     let strip = Rect::from_min_size(

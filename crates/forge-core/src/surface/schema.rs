@@ -138,13 +138,22 @@ impl Schema {
     }
 }
 
+const WIDEST_SHOWN_LIMIT: i64 = 1_000_000;
+
+pub(super) fn int_text(min: i64, max: i64) -> String {
+    if max >= WIDEST_SHOWN_LIMIT {
+        "int".to_owned()
+    } else {
+        format!("{min}..{max}")
+    }
+}
+
 impl Ty {
     fn short(&self) -> String {
         match *self {
             Ty::Str { .. } => "str".to_owned(),
             Ty::Enum(allowed) => allowed.join("|"),
-            Ty::Int { min, max } if min == i64::MIN && max == i64::MAX => "int".to_owned(),
-            Ty::Int { min, max } => format!("{min}..{max}"),
+            Ty::Int { min, max } => int_text(min, max),
             Ty::Num { min, max } if min.is_infinite() && max.is_infinite() => "num".to_owned(),
             Ty::Num { min, max } => format!("{min}..{max}"),
             Ty::Bool => "bool".to_owned(),

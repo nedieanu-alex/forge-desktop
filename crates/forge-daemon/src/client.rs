@@ -41,6 +41,12 @@ const WELCOME_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Daemon-side default when a head wait carries no explicit budget.
 const HEADS_DEFAULT_WAIT_S: u32 = 45;
+const ACT_TIMEOUT: Duration = Duration::from_secs(65);
+const BROWSER_TIMEOUT: Duration = Duration::from_secs(55);
+const _: () = assert!(
+    forge_browser::service::PAUSED_BUDGET.as_secs() < forge_browser::service::CALL_BUDGET.as_secs()
+        && forge_browser::service::CALL_BUDGET.as_secs() < BROWSER_TIMEOUT.as_secs()
+);
 const UI_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const PERMISSION_TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60 + 5 * 60);
 const SPAWN_POLL: Duration = Duration::from_millis(50);
@@ -684,6 +690,16 @@ impl Client {
         }
     }
 
+    pub async fn pc(
+        &self,
+        call: forge_core::ipc_pc::PcCall,
+    ) -> Result<forge_core::ipc_pc::PcReply, ClientError> {
+        match self.request(Request::Pc { call }).await? {
+            Reply::Pc { reply } => Ok(reply),
+            other => unexpected(other),
+        }
+    }
+
     pub async fn view(&self, call: ViewCall) -> Result<ViewReply, ClientError> {
         match self.request(Request::View { call }).await? {
             Reply::View { reply } => Ok(reply),
@@ -737,7 +753,7 @@ impl Client {
         request: BrowserRequest,
     ) -> Result<BrowserResponse, ClientError> {
         match self
-            .request_with_timeout(Request::Browser { cap, request }, REQUEST_TIMEOUT)
+            .request_with_timeout(Request::Browser { cap, request }, BROWSER_TIMEOUT)
             .await?
         {
             Reply::Browser { reply } => Ok(reply),
@@ -782,7 +798,7 @@ impl Client {
                     input,
                     person,
                 },
-                wait_timeout(crate::surface_wire::MAX_WAIT_S),
+                ACT_TIMEOUT,
             )
             .await?
         {

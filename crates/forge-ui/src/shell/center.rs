@@ -1,10 +1,11 @@
 use super::*;
+use crate::composer;
 
 const KNOWN_PROJECTS_SHOWN: usize = 6;
 const KNOWN_PROJECTS_WIDTH: f32 = 420.0;
 
 impl Shell {
-    fn known_projects(&self, ui: &mut Ui) -> Option<PathBuf> {
+    pub(super) fn known_projects(&self, ui: &mut Ui, side: egui::Align) -> Option<PathBuf> {
         let mut known: Vec<&forge_core::Project> = self.state.recent_projects.iter().collect();
         if known.is_empty() {
             return None;
@@ -64,12 +65,17 @@ impl Shell {
                         .width()
                         + theme.space.s8
                 };
+                let word_width = if side == egui::Align::Center {
+                    2.0 * word_width
+                } else {
+                    word_width
+                };
                 let lines = [
                     (
                         project.name.clone(),
                         font_medium(theme.text.dense),
                         c.text,
-                        egui::Align2::LEFT_TOP,
+                        egui::Align::Min,
                         inner.top(),
                         inner.width() - word_width,
                     ),
@@ -77,7 +83,7 @@ impl Shell {
                         project.root.display().to_string(),
                         font_regular(theme.text.meta),
                         c.text_muted,
-                        egui::Align2::LEFT_BOTTOM,
+                        egui::Align::Max,
                         inner.bottom(),
                         inner.width(),
                     ),
@@ -86,7 +92,12 @@ impl Shell {
                     let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
                     job.wrap = egui::text::TextWrapping::truncate_at_width(width);
                     let galley = ui.painter().layout_job(job);
-                    let at = align.anchor_size(egui::pos2(inner.left(), y), galley.size());
+                    let x = match side {
+                        egui::Align::Center => inner.center().x,
+                        _ => inner.left(),
+                    };
+                    let at = egui::Align2([side, align]);
+                    let at = at.anchor_size(egui::pos2(x, y), galley.size());
                     ui.painter().galley(at.min, galley, color);
                 }
                 if response.clicked() {
@@ -147,6 +158,10 @@ impl Shell {
     }
 
     pub(super) fn center_panel(&mut self, ui: &mut Ui) {
+        if self.route == Route::Assistant {
+            self.assistant_screen(ui);
+            return;
+        }
         if self.route != Route::Main {
             self.route_screen(ui);
             return;
@@ -197,7 +212,7 @@ impl Shell {
             ) {
                 self.open_folder_clicked = true;
             }
-            if let Some(root) = self.known_projects(ui) {
+            if let Some(root) = self.known_projects(ui, egui::Align::Min) {
                 self.open_project(root);
             }
             return;
@@ -375,48 +390,7 @@ impl Shell {
             return;
         }
 
-        self.state.approvals.prepare(
-            Some(session_id),
-            row.as_ref().map_or("", |row| row.session.title.as_str()),
-        );
-        self.state.approvals.limit_to(area.height());
-        let room = area.height()
-            - self.state.approvals.height(&self.theme)
-            - crate::composer::place::BASE_ESTIMATE;
-        if let Some(question) = self
-            .state
-            .session_ui
-            .get_mut(&session_id)
-            .and_then(|session_ui| session_ui.question.as_mut())
-        {
-            question.room = room;
-        }
-        let attach_extra = self
-            .state
-            .session_ui
-            .get(&session_id)
-            .map_or(0.0, |session_ui| {
-                crate::composer::extra_height(
-                    ui,
-                    &self.theme,
-                    &row.as_ref()
-                        .map(|row| row.settings.clone())
-                        .unwrap_or_default(),
-                    &self.state.pairs,
-                    session_ui,
-                    area.width(),
-                )
-            });
-        let strip_height = crate::composer::lead_strip::height(
-            &self.theme,
-            self.state.heads.get(&session_id),
-            false,
-        );
-        let estimate = crate::composer::place::BASE_ESTIMATE
-            + self.state.approvals.height(&self.theme)
-            + attach_extra
-            + strip_height;
-        let reserve = crate::composer::place::reserve(ui.ctx(), "agentic", session_id, estimate);
+        let reserve = self.chat_reserve(ui, session_id, row.as_ref(), area, None);
         let composer_height = reserve.height;
         let transcript_rect = egui::Rect::from_min_max(
             ui.cursor().min,
@@ -500,7 +474,68 @@ impl Shell {
         if let Some(turn) = approve {
             self.pending_approve = Some((session_id, turn));
         }
+        self.chat_composer(ui, session_id, row, area, reserve, composer::Host::Chat);
+    }
 
+    pub(super) fn chat_reserve(
+        &mut self,
+        ui: &Ui,
+        session_id: SessionId,
+        row: Option<&forge_core::agent::SessionRow>,
+        area: egui::Rect,
+        cards: Option<f32>,
+    ) -> crate::composer::place::Reserve {
+        self.state.approvals.prepare(
+            Some(session_id),
+            row.map_or("", |row| row.session.title.as_str()),
+        );
+        self.state.approvals.limit_to(area.height(), cards);
+        let room = cards.unwrap_or(area.height() - crate::composer::place::BASE_ESTIMATE)
+            - self.state.approvals.height(&self.theme);
+        if let Some(question) = self
+            .state
+            .session_ui
+            .get_mut(&session_id)
+            .and_then(|session_ui| session_ui.question.as_mut())
+        {
+            question.room = room;
+        }
+        let attach_extra = self
+            .state
+            .session_ui
+            .get(&session_id)
+            .map_or(0.0, |session_ui| {
+                crate::composer::extra_height(
+                    ui,
+                    &self.theme,
+                    &row.map(|row| row.settings.clone()).unwrap_or_default(),
+                    &self.state.pairs,
+                    session_ui,
+                    area.width(),
+                )
+            });
+        let strip_height = crate::composer::lead_strip::height(
+            &self.theme,
+            self.state.heads.get(&session_id),
+            false,
+        );
+        let estimate = crate::composer::place::BASE_ESTIMATE
+            + self.state.approvals.height(&self.theme)
+            + attach_extra
+            + strip_height;
+        crate::composer::place::reserve(ui.ctx(), "agentic", session_id, estimate)
+    }
+
+    pub(super) fn chat_composer(
+        &mut self,
+        ui: &mut Ui,
+        session_id: SessionId,
+        row: Option<forge_core::agent::SessionRow>,
+        area: egui::Rect,
+        reserve: crate::composer::place::Reserve,
+        host: composer::Host,
+    ) {
+        let composer_height = reserve.height;
         let composer_rect = crate::composer::place::inset(
             &self.theme,
             egui::Rect::from_min_max(
@@ -547,8 +582,9 @@ impl Shell {
         let state = &mut self.state;
         {
             let session_ui = state.session_ui.entry(session_id).or_default();
-            output = show_composer(
+            output = composer::show_composer_hinted(
                 &mut composer_ui,
+                host,
                 &self.theme,
                 &row,
                 session_ui,
