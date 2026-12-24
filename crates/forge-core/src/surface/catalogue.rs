@@ -148,6 +148,7 @@ static CATALOGUE: LazyLock<Catalogue> = LazyLock::new(|| Catalogue {
         &compact::ACTIONS,
         &goal::ACTIONS,
         &question::ACTIONS,
+        &assistant::ACTIONS,
         &retry::ACTIONS,
         &settings::ACTIONS,
         &approval::ACTIONS,
@@ -218,6 +219,7 @@ static CATALOGUE: LazyLock<Catalogue> = LazyLock::new(|| Catalogue {
     events: [
         &projects::EVENTS[..],
         &sessions::EVENTS,
+        &assistant::EVENTS,
         &engines::EVENTS,
         &heads::EVENTS,
         &repo::EVENTS,

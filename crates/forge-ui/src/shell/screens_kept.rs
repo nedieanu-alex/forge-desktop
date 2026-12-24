@@ -87,6 +87,7 @@ impl Shell {
         self.kept.waiting_site = saved.seo_site.map(SiteId);
         self.planner.board.all_projects = saved.planner_all_projects;
         self.kept.waiting_card = saved.planner_selected.map(SessionId);
+        self.assistant.hidden = saved.assistant_chat_hidden;
     }
 
     fn finish_waiting(&mut self) {
@@ -124,6 +125,7 @@ impl Shell {
         self.settings.page.hash(&mut hasher);
         name_of(&self.usage.window).hash(&mut hasher);
         name_of(&self.usage.side).hash(&mut hasher);
+        self.assistant.hidden.hash(&mut hasher);
         for key in self.palette.recent_keys() {
             key.hash(&mut hasher);
         }
@@ -152,6 +154,7 @@ impl Shell {
             usage_window: Some(name_of(&self.usage.window)),
             usage_side: Some(name_of(&self.usage.side)),
             palette_recent: self.palette.recent_keys().map(str::to_owned).collect(),
+            assistant_chat_hidden: self.assistant.hidden,
         }
     }
 }

@@ -2,8 +2,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use egui::{Align2, pos2, vec2};
 use forge_core::agent::{AgentMode, SessionStatus, TurnId};
+use forge_core::alone::{Alone, AloneEnd, AloneReport, SetAside};
 use forge_core::engine::{EngineErrorKind, EngineEvent, ToolSummary, TurnEnd};
-use forge_core::ipc_session::{ASSISTANT_TITLE, AssistantView, AssistantWork};
+use forge_core::ipc_session::{ASSISTANT_TITLE, AssistantDay, AssistantView, AssistantWork};
 use forge_core::{ProjectId, SessionId, now_ms};
 use forge_voice::{FakeSpeaker, Speaker, VoiceChoice, VoiceInfo, VoiceState};
 
@@ -17,14 +18,40 @@ use crate::theme::{Theme, font_regular};
 
 pub(super) const SIZES: &[Size] = &[(1440, 900), (760, 700)];
 pub(super) const SETTLE: &[Step] = &[Step::Frames(260)];
-pub(super) const VOICE_MENU: &[Step] = &[
-    Step::Frames(60),
-    Step::Click("assistant.voice.menu"),
-    Step::Frames(60),
-];
-
+pub(super) const THINKING: usize = 2;
 pub(super) const WORKING: usize = 3;
+pub(super) const NEEDS_YOU: usize = 7;
+pub(super) const EMPTY: usize = 10;
+pub(super) const DONE_WORK: usize = 15;
+pub(super) const LONG_SPOKEN: [&str; 7] = [
+    "The audit is back.",
+    "The site is healthy overall, with three things worth fixing first.",
+    "Four pages share one title, the sitemap lists twelve pages that are gone, and the picture on the first page is almost two megabytes.",
+    "I started one chat that writes a title for each of the four pages.",
+    "A second one removes the dead links from the sitemap and checks the rest.",
+    "I left the picture alone, because a smaller one changes how the page looks.",
+    "Both work in their own copy of the project, so nothing you have open changes, and I will ask before anything is merged.",
+];
 pub(super) const CHAT: SessionId = SessionId(90);
+const NIGHT: i64 = 1_797_289_800_000;
+const NOTES: &str = "# Notes
+
+- Wants short answers.
+- Pushes are fine after the tests pass.
+
+## Not finished
+
+- The picture on the first page is still 1.8 MB.";
+const EARLIER: [(&str, &str); 2] = [
+    (
+        "What is on the board today?",
+        "Three cards. Two are in progress: the login page and the sitemap. One waits for you, because it needs a decision about the picture on the first page.",
+    ),
+    (
+        "Start the login page and tell me when it is done",
+        "I started a chat for the login page in the shop project. It works in its own copy, so your files stay as they are until you merge.",
+    ),
+];
 const ASKED: &str = "Check the site and fix the title tags";
 const ANSWER: &str = "I started a quick audit of example.com and a chat that fixes the title tags. I will tell you when they are done.";
 const LONG: &str = "The audit is back. The site is healthy overall, with three things worth fixing first.
@@ -66,9 +93,13 @@ pub(super) enum State {
     Full,
     NoVoice,
     Stopped,
+    Done,
+    Days,
+    Alone,
+    Report,
 }
 
-const STATES: [State; 15] = [
+const STATES: [State; 19] = [
     State::Resting,
     State::Listening,
     State::Thinking,
@@ -84,6 +115,10 @@ const STATES: [State; 15] = [
     State::Full,
     State::NoVoice,
     State::Stopped,
+    State::Done,
+    State::Days,
+    State::Alone,
+    State::Report,
 ];
 
 fn work(session: i64, title: &str, outcome: Option<TurnEnd>, minutes: i64) -> AssistantWork {
@@ -172,8 +207,9 @@ pub(super) fn state(shell: &mut Shell, _: &Env, index: usize) {
     }
     chat(shell, at);
     let work = match at {
-        State::Working | State::Middle | State::NeedsYou => some_work(),
+        State::Working | State::Middle | State::NeedsYou | State::Done => some_work(),
         State::Full => much_work(),
+        State::Alone => some_work(),
         _ => Vec::new(),
     };
     let session = (at != State::NoProject && at != State::Empty).then_some(CHAT);
@@ -182,10 +218,54 @@ pub(super) fn state(shell: &mut Shell, _: &Env, index: usize) {
             session,
             running: false,
             work,
+            days: (1..12)
+                .map(|day| AssistantDay {
+                    session: SessionId(CHAT.0 - day),
+                    started_ms: NIGHT - day * 86_400_000,
+                })
+                .collect(),
+            alone: (at == State::Alone).then(|| {
+                let mut alone = Alone::new(NIGHT, 80, Some(12));
+                alone.put_aside(aside("Buy the domain acme.dev"));
+                Box::new(alone)
+            }),
+            report: (at == State::Report).then(|| Box::new(report())),
+            ..AssistantView::default()
         },
         VoicePrefs::default(),
         (at == State::Stopped).then_some("Stopped"),
     );
+}
+
+fn aside(what: &str) -> SetAside {
+    SetAside {
+        session: SessionId(1),
+        title: "Fix the title tags".to_owned(),
+        what: what.to_owned(),
+        at_ms: NIGHT + what.len() as i64,
+    }
+}
+
+fn report() -> AloneReport {
+    AloneReport {
+        since_ms: NIGHT,
+        ended_ms: NIGHT + 28_500_000,
+        end: AloneEnd::Finished,
+        words: "The four pages have their own titles now, and the sitemap has no dead links left. The changelog has both. I could not make the picture smaller without changing how the page looks, so I left it for you.".to_owned(),
+        work: much_work().into_iter().filter(|work| !work.running).take(5).collect(),
+        aside: vec![
+            aside("git push origin main"),
+            aside("Should the picture on the first page get smaller, even if it looks a little softer on large screens?"),
+        ],
+        more: 0,
+        usage_from: Some(12),
+        usage_to: Some(64),
+        pauses: 1,
+    }
+}
+
+pub(super) fn notes(shell: &mut Shell, _: &Env) {
+    shell.open_sample_notes(NOTES);
 }
 
 fn chat(shell: &mut Shell, at: State) {
@@ -216,6 +296,19 @@ fn chat(shell: &mut Shell, at: State) {
         own.draft = "And add a note about it to the changelog".to_owned();
     }
     let mut feed = Feed::new(CHAT, 4_000);
+    if at == State::Days {
+        for (turn, (asked, answer)) in EARLIER.into_iter().enumerate() {
+            let turn = 10 + turn as u32;
+            feed.start(turn, AgentMode::Build, None, asked);
+            feed.engine(&EngineEvent::ToolCallStarted {
+                id: format!("t{turn}"),
+                name: "mcp__forge__forge_do".to_owned(),
+                input_summary: ToolSummary::truncate("{\"action\":\"planner.task.create\"}"),
+            });
+            feed.text(answer);
+            feed.end(turn, TurnEnd::Completed { exit_code: Some(0) });
+        }
+    }
     feed.start(1, AgentMode::Build, None, ASKED);
     match at {
         State::Thinking => {}
@@ -348,7 +441,7 @@ pub(crate) fn show_sheet(ui: &egui::Ui, theme: &Theme) {
     }
     let moods = [
         ("Resting", Mood::Resting),
-        ("Listening", Mood::Listening),
+        ("Listening", Mood::Listening { level: 0.0 }),
         ("Thinking", Mood::Thinking),
         (
             "Working, 1",

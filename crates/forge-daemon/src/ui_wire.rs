@@ -217,6 +217,10 @@ impl UiHosts {
         (id, rx)
     }
 
+    pub fn hosted(&self) -> bool {
+        self.lock().hosts.iter().any(|(_, host)| !host.is_closed())
+    }
+
     pub fn detach(&self, host: u64) {
         let mut inner = self.lock();
         inner.hosts.retain(|(id, _)| *id != host);

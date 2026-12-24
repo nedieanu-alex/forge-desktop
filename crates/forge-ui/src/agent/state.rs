@@ -232,6 +232,7 @@ pub struct AgentState {
     pub branch: Option<String>,
     pub sessions: Vec<SessionRow>,
     pub selected: Option<SessionId>,
+    pub guest: Option<SessionRow>,
     pub engines: Vec<EngineInfo>,
     pub model_updates: bool,
     pub agent_lists: AgentLists,
@@ -329,6 +330,7 @@ impl Default for AgentState {
             branch: None,
             sessions: Vec::new(),
             selected: None,
+            guest: None,
             engines: Vec::new(),
             model_updates: true,
             agent_lists: AgentLists::default(),
@@ -473,6 +475,32 @@ impl AgentState {
         self.switcher.mark_viewed(selected);
     }
 
+    pub fn is_guest(&self, session: SessionId) -> bool {
+        self.guest
+            .as_ref()
+            .is_some_and(|row| row.session.id == session)
+    }
+
+    pub fn row_of(&self, session: SessionId) -> Option<&SessionRow> {
+        self.sessions
+            .iter()
+            .chain(&self.guest)
+            .find(|row| row.session.id == session)
+    }
+
+    pub fn settings_of(&self, session: SessionId) -> forge_core::agent::SessionSettings {
+        self.row_of(session)
+            .map(|row| row.settings.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn row_mut(&mut self, session: SessionId) -> Option<&mut SessionRow> {
+        self.sessions
+            .iter_mut()
+            .chain(&mut self.guest)
+            .find(|row| row.session.id == session)
+    }
+
     /// UI state for one session, creating it on first use. A new one is bound to the open
     /// project, so its images are stored and checked there whatever the window shows later.
     pub fn ui_for(&mut self, session: SessionId) -> &mut SessionUi {
@@ -508,6 +536,9 @@ impl AgentState {
         };
         for row in &self.sessions {
             let id = row.session.id;
+            if self.is_guest(id) {
+                continue;
+            }
             let Some(ui) = self.session_ui.get(&id) else {
                 continue;
             };
@@ -585,6 +616,7 @@ impl AgentState {
                         .map(|message| QueuedMessage {
                             prompt: message.prompt,
                             attachments: message.attachments,
+                            spoken: false,
                         })
                         .collect(),
                 );
@@ -1084,7 +1116,13 @@ impl AgentState {
                     self.switch_epoch = command.0;
                     self.sessions.clear();
                     self.selected = None;
-                    drop_off_thread(std::mem::take(&mut self.session_ui));
+                    let mut left = std::mem::take(&mut self.session_ui);
+                    if let Some(guest) = self.guest.as_ref().map(|row| row.session.id)
+                        && let Some(ui) = left.remove(&guest)
+                    {
+                        self.session_ui.insert(guest, ui);
+                    }
+                    drop_off_thread(left);
                     self.deleted_sessions.clear();
                     self.rewind_dialog = None;
                     self.goal_dialog = None;
@@ -1186,6 +1224,9 @@ impl AgentState {
                 self.sessions.retain(|row| row.session.id != *session);
                 self.session_ui.remove(session);
                 self.deleted_sessions.insert(*session);
+                if self.is_guest(*session) {
+                    self.guest = None;
+                }
                 self.switcher.forget(*session);
                 if self.selected == Some(*session) {
                     self.selected = self.sessions.first().map(|row| row.session.id);
@@ -1208,6 +1249,10 @@ impl AgentState {
             .flat_map(|model| model.rows())
             .any(|head| head.row.session == row.session.id)
         {
+            return;
+        }
+        if self.is_guest(row.session.id) {
+            self.guest = Some(row);
             return;
         }
         if let Some(project) = &self.project
@@ -1505,7 +1550,8 @@ impl AgentState {
         // long-deleted: folding them would build transcript state for every session ever.
         // This is decided before anything is parsed, so agents working in another project
         // cost the window nothing per event.
-        let known = self.sessions.iter().any(|row| row.session.id == session);
+        let known =
+            self.is_guest(session) || self.sessions.iter().any(|row| row.session.id == session);
         let head = self.heads.values().any(|model| model.has_session(session));
         if self.project.is_some() && !known && !head {
             return;

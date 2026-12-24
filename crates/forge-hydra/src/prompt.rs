@@ -96,7 +96,7 @@ pub fn lead_prefix(pair: &HydraPair) -> String {
     trees.push_str(" Read-only heads read your checkout, so they see a head's changes only after you merge it. Merges land as uncommitted changes; leave them uncommitted unless the user asks. Send fixes or more work on merged files to the head you merged, then merge it again.");
 
     let mut brief = String::from(
-        "A head sees none of this conversation. In its brief quote the user's own words, then give its part, the files or branch, what done means and the checks to run.",
+        "A head sees none of this conversation and cannot count on the user's own skills or connectors. In its brief quote the user's own words, then give its part, the files or branch, what done means and the checks to run.",
     );
     if reviewer {
         brief.push_str(

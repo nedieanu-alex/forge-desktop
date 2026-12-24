@@ -158,7 +158,10 @@ impl Shell {
         self.sync_assistant(ui.ctx());
         if self.usage.open {
             let button = rail::layout(&theme, rail_rect)[7].1;
-            let anchor = pos2(rail_rect.right() + gap, rail_rect.bottom() - gap);
+            let anchor = pos2(
+                rail_rect.right() + gap,
+                rail_rect.bottom() - gap - self.talk_bar_room(),
+            );
             let title = self
                 .state
                 .sessions
@@ -193,8 +196,15 @@ impl Shell {
 
         let avail = Rect::from_min_max(
             pos2(rail_rect.right() + gap, area.top()),
-            pos2(area.right() - gap, area.bottom()),
+            pos2(area.right() - gap, area.bottom() - self.talk_bar_room()),
         );
+        if self.talk_bar_shown() {
+            let bar = Rect::from_min_max(
+                pos2(avail.left(), area.bottom() - theme.sizes.talk_bar),
+                pos2(avail.right(), area.bottom()),
+            );
+            self.talk_bar(ui, bar);
+        }
         let mut out = BodyOutput {
             sessions: SessionsOutput::default(),
             heads: Vec::new(),

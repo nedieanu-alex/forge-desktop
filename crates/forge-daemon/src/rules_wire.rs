@@ -5,10 +5,12 @@ use std::sync::{LazyLock, Mutex};
 use forge_core::hydra::RoleId;
 use forge_core::ipc::{IpcError, Reply};
 use forge_core::ipc_m8::{CallRefusal, RuleCall, RuleDraft, RuleId, RuleReply};
+use forge_core::settings::FULL_CONTROL;
 use forge_core::surface::Class;
 use forge_core::surface::approval::{
-    AUTO, EVERYTHING, RULE_CHANGED, RULE_DAYS_MAX, RULE_USED, everything_covers,
-    rule_changed_payload, rule_expires, rule_refusal, rule_used_payload,
+    AUTO, EVERYTHING, FULL, FULL_EVERYWHERE, HIS_PERMISSIONS, RULE_CHANGED, RULE_DAYS_MAX,
+    RULE_USED, everything_covers, full_covers, rule_changed_payload, rule_expires, rule_refusal,
+    rule_used_payload,
 };
 use forge_core::surface::grants::{LEAD_ROLE, PERSON_PAGE};
 use forge_core::surface::plugins::is_dynamic_id;
@@ -92,6 +94,81 @@ fn live_rules(
     Ok(live)
 }
 
+pub(crate) fn full_everywhere(s: &dyn Store) -> Result<bool, StoreError> {
+    Ok(crate::settings_wire::app_value(s, FULL_CONTROL)? == true)
+}
+
+pub(crate) fn everywhere(project: ProjectId) -> RuleRow {
+    RuleRow {
+        id: FULL_EVERYWHERE,
+        action: FULL.to_owned(),
+        project,
+        role: None,
+        session: None,
+        expires_ms: None,
+        created_ms: 0,
+        created_by: CREATED_BY_USER.to_owned(),
+    }
+}
+
+pub(crate) fn full_rule(
+    s: &dyn Store,
+    project: ProjectId,
+    me: SessionId,
+    now: UnixMs,
+) -> Result<Option<RuleRow>, StoreError> {
+    if full_everywhere(s)? {
+        return Ok(Some(everywhere(project)));
+    }
+    if let Some(rule) = crate::his_rules::full_rule(s, project, me)? {
+        return Ok(Some(rule));
+    }
+    let lead = s.head_by_session(me)?.map(|head| head.lead);
+    let ours = [Some(me), lead];
+    Ok(live_rules(s, project, now)?
+        .into_iter()
+        .find(|rule| {
+            rule.action == FULL
+                && rule.role.is_none()
+                && (rule.session.is_none() || ours.contains(&rule.session))
+        })
+        .map(row))
+}
+
+pub(crate) struct Step<'a> {
+    pub(crate) key: &'a str,
+    pub(crate) exact: Option<&'a str>,
+    pub(crate) forge_files: bool,
+}
+
+pub(crate) async fn covering_step(
+    shared: &Shared,
+    step: Step<'_>,
+    project: ProjectId,
+    own: ProjectId,
+    me: SessionId,
+) -> Result<Option<RuleRow>, StoreError> {
+    let many = !step.forge_files;
+    if let Some(rule) = covering_with(shared, step.key, project, own, me, many).await? {
+        return Ok(Some(rule));
+    }
+    match step.exact {
+        Some(exact) => covering_with(shared, exact, project, own, me, many).await,
+        None => Ok(None),
+    }
+}
+
+pub(crate) async fn full_for(
+    shared: &Shared,
+    action: &str,
+    project: ProjectId,
+    own: ProjectId,
+    me: SessionId,
+) -> Result<bool, StoreError> {
+    let rule = covering(shared, action, project, own, me).await?;
+    Ok(rule.is_some_and(|rule| rule.action == FULL))
+}
+
 pub(crate) async fn covering(
     shared: &Shared,
     action: &str,
@@ -99,11 +176,47 @@ pub(crate) async fn covering(
     own: ProjectId,
     me: SessionId,
 ) -> Result<Option<RuleRow>, StoreError> {
-    if project != own || dynamic_refusal(shared, action).is_some() {
+    covering_with(shared, action, project, own, me, true).await
+}
+
+async fn covering_with(
+    shared: &Shared,
+    action: &str,
+    project: ProjectId,
+    own: ProjectId,
+    me: SessionId,
+    many: bool,
+) -> Result<Option<RuleRow>, StoreError> {
+    if dynamic_refusal(shared, action).is_some() {
+        return Ok(None);
+    }
+    let class = shared.plugins.action(action).ok().map(|found| found.class);
+    let (id, asked) = (action.to_owned(), project);
+    let (his, home) = blocking(&shared.store, move |s| {
+        let his = crate::his_rules::action_rule(s, &id, class, asked, me)?;
+        let home = crate::assistant_wire::home(s)?;
+        Ok((
+            his,
+            home.filter(|_| matches!(crate::assistant_wire::in_home(s, me), Ok(true))),
+        ))
+    })
+    .await?;
+    if his.is_some() {
+        return Ok(his);
+    }
+    let (project, own) = home.map_or((project, own), |home| (home, home));
+    if many && full_covers(action) {
+        let now = now_ms();
+        let full = blocking(&shared.store, move |s| full_rule(s, own, me, now)).await?;
+        if let Some(rule) = full.filter(|rule| project == own || rule.id.0 <= FULL_EVERYWHERE.0) {
+            return Ok(Some(rule));
+        }
+    }
+    if project != own {
         return Ok(None);
     }
     let ruled = rule_refusal(action).is_none();
-    let everything = everything_covers(action);
+    let everything = many && everything_covers(action);
     if !ruled && !everything {
         return Ok(None);
     }
@@ -191,7 +304,7 @@ fn used_due(root: &Path, session: SessionId, rule: RuleId, now: UnixMs) -> bool 
 }
 
 pub(crate) async fn announce_use(shared: &Shared, rule: &RuleRow, session: SessionId) {
-    if !used_due(shared.data.root(), session, rule.id, now_ms()) {
+    if rule.id == HIS_PERMISSIONS || !used_due(shared.data.root(), session, rule.id, now_ms()) {
         return;
     }
     let event = NewEvent {
@@ -226,6 +339,12 @@ pub(crate) async fn save(
         rule_refusal(&draft.action).or_else(|| dynamic_refusal(shared, &draft.action))
     {
         return Ok(Err(invalid("action", why)));
+    }
+    if draft.action == FULL && draft.role.is_some() {
+        return Ok(Err(invalid(
+            "role",
+            "`full` is chosen for one chat or one project, not for a role".to_owned(),
+        )));
     }
     if draft.action == AUTO && (draft.session.is_none() || draft.role.is_some()) {
         return Ok(Err(invalid(
@@ -307,21 +426,25 @@ pub(crate) async fn save(
 
 async fn list(shared: &Shared, project: Option<ProjectId>) -> Result<Reply, IpcError> {
     let now = now_ms();
+    let project_shown = project.unwrap_or(ProjectId(0));
     let rules = blocking(&shared.store, move |s| {
         let projects = match project {
             Some(project) => vec![project],
             None => s.projects()?.into_iter().map(|known| known.id).collect(),
         };
         let mut all = Vec::new();
+        if full_everywhere(s)? {
+            all.push(everywhere(project_shown));
+        }
         for project in projects {
-            all.extend(live_rules(s, project, now)?);
+            all.extend(live_rules(s, project, now)?.into_iter().map(row));
         }
         Ok(all)
     })
     .await
     .map_err(|err| store_error(&err))?;
     Ok(Reply::Rules {
-        reply: RuleReply::Rules(rules.into_iter().map(row).collect()),
+        reply: RuleReply::Rules(rules),
     })
 }
 

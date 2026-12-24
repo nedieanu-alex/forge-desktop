@@ -9,6 +9,7 @@ pub mod kit_sheet;
 mod player;
 mod scenes;
 mod seed;
+mod talk;
 
 use std::path::PathBuf;
 

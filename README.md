@@ -10,7 +10,7 @@
   <br>
   <img alt="No telemetry" src="https://img.shields.io/badge/telemetry-none-F5B942?style=for-the-badge&labelColor=1A1917">
   <img alt="No account" src="https://img.shields.io/badge/account-not%20needed-F5B942?style=for-the-badge&labelColor=1A1917">
-  <img alt="Version 0.1.1, early" src="https://img.shields.io/badge/version-0.1.1%20early-B49CFF?style=for-the-badge&labelColor=1A1917">
+  <img alt="Version 0.2.3, early" src="https://img.shields.io/badge/version-0.2.3%20early-B49CFF?style=for-the-badge&labelColor=1A1917">
 </p>
 
 <h3 align="center">Forge is a desktop app that runs your AI coding agents as a team.</h3>
@@ -42,7 +42,7 @@ Pick **Hydra** in the message box and one agent becomes the lead. It plans the w
 
 <table>
   <tr>
-    <td width="50%" valign="top"><h3>⚒️ Agents that ask first</h3>You choose how much they may do alone. Commands show up on a card with the exact text, and only you can allow them.</td>
+    <td width="50%" valign="top"><h3>⚒️ You set the limits</h3>Agents ask before they act, on a card with the exact command. Trust them more? Give one chat, one project or all of Forge full control.</td>
     <td width="50%" valign="top"><h3>🧠 It knows your code</h3>The built-in 3D index hands agents the right code, so they search less. <a href="#the-3d-index">More below</a>.</td>
   </tr>
   <tr>
@@ -62,6 +62,15 @@ Pick **Hydra** in the message box and one agent becomes the lead. It plans the w
     <td valign="top"><h3>⏪ Undo for agents</h3>Checkpoints let you rewind a session to how things were before.</td>
   </tr>
 </table>
+
+## An assistant you can talk to
+
+Click the anvil in the top corner three times, and one assistant for the whole app appears. Type to him, or just talk.
+
+- **He works in every project.** Tell him what you want, and he starts the right agents and follows their work.
+- **He speaks and listens on your computer.** The voices and the speech recognition run locally. You download them once, from inside the app.
+- **He can work while you sleep.** Tell him to work alone. He sets aside what needs you, pauses at 80% of your agent's usage limit, and has a report ready when you are back.
+- **He has his own permissions.** At first he asks before he sends something out, deletes for good or installs anything. Your saved passwords and remote access stay closed to him.
 
 ## The 3D index
 
@@ -134,7 +143,7 @@ If something breaks or you have an idea, open an issue. Pull requests from a for
 
 ## Status
 
-Forge is young, and version 0.1.1 says so. Windows is where it is built and tested most. The Mac version builds and starts, and has had little real use so far. Expect rough edges.
+Forge is young, and version 0.2.3 says so. Windows is where it is built and tested most. **The Mac version of 0.2.3 is experimental:** nobody has run it on a Mac yet. If it does not start, [0.1.1](https://github.com/nedieanu-alex/forge-desktop/releases/tag/v0.1.1) does. Expect rough edges.
 
 ## Licence
 

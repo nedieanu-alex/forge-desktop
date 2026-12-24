@@ -47,6 +47,7 @@ pub enum AgentRequest {
 pub struct ComposerOutput {
     pub frame: Option<egui::Rect>,
     pub send: bool,
+    pub talk: bool,
     /// The turn is running: put the draft in the session's queue instead of sending it.
     pub queue: bool,
     /// Send the oldest queued message (the queue waits after a failed or stopped turn).
@@ -70,22 +71,31 @@ pub struct ComposerOutput {
     pub question: Option<question::QuestionRequest>,
     pub rewind: Option<u32>,
     pub allow: Option<allow::AllowAll>,
+    pub his: Option<allow::His>,
     pub context: Option<context::ContextAsk>,
 }
 
 pub const CHAT_HINT: &str = "Describe the change… @ file";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mic {
+    None,
+    Offer,
+    Talk,
+    Unmute,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Host {
     Chat,
-    Assistant,
+    Assistant(Mic),
 }
 
 impl Host {
     fn hint(self) -> &'static str {
         match self {
             Host::Chat => CHAT_HINT,
-            Host::Assistant => crate::assistant::HINT,
+            Host::Assistant(_) => crate::assistant::HINT,
         }
     }
 
@@ -521,6 +531,50 @@ fn input_heights(ui: &Ui, font: &egui::FontId, colour: Color32) -> (f32, f32, f3
         .y;
     let margin = f32::from(INPUT_MARGIN.top) + f32::from(INPUT_MARGIN.bottom);
     (2.0 * row + margin, INPUT_MAX_ROWS * row, row)
+}
+
+fn mic_button(
+    ui: &Ui,
+    theme: &Theme,
+    rect: egui::Rect,
+    response: &egui::Response,
+    mic: Mic,
+) -> bool {
+    let c = theme.colors;
+    let (id, label, icon) = match mic {
+        Mic::Unmute => ("assistant.unmute", "Unmute", crate::icons::MIC_OFF),
+        _ => ("assistant.talk", "Talk", crate::icons::MIC),
+    };
+    let mut control = AgentControl::button(id, label);
+    let hint = if mic == Mic::Offer {
+        "Talk instead of typing"
+    } else {
+        control = control.protected();
+        crate::approvals::PEOPLE_ONLY
+    };
+    control.attach(ui, response);
+    let look = crate::kit::face(
+        theme,
+        crate::kit::Tone::Primary,
+        Some(crate::kit::interaction(response)),
+    );
+    ui.painter()
+        .circle_filled(rect.center(), rect.width() / 2.0, look.fill);
+    let side = theme.space.s16;
+    let place = egui::Rect::from_center_size(rect.center(), vec2(side, side));
+    icon.paint(ui, place, look.ink);
+    if response.has_focus() {
+        ui.painter().circle_stroke(
+            rect.center(),
+            rect.width() / 2.0 + theme.space.s2,
+            Stroke::new(1.0, c.border_focus),
+        );
+    }
+    response
+        .clone()
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(hint)
+        .clicked()
 }
 
 pub fn send_button_is_stop(ui: &SessionUi) -> bool {
@@ -1784,8 +1838,14 @@ pub fn show_composer_hinted(
                             .allow
                             .mode(row.session.project, session_id, forge_core::now_ms())
                     });
-                    let allow_width =
-                        allow_mode.map_or(0.0, |mode| allow::chip_width(ui, theme, mode) + gap);
+                    let his = approvals
+                        .as_deref()
+                        .and_then(|approvals| approvals.allow.his_of(session_id));
+                    let allow_width = match (his, allow_mode) {
+                        (Some(his), _) => allow::his_chip_width(ui, theme, his) + gap,
+                        (None, Some(mode)) => allow::chip_width(ui, theme, mode) + gap,
+                        (None, None) => 0.0,
+                    };
                     let mut agent_room =
                         ui.available_width() - menu_width - allow_width - right_width - 3.0 * gap;
                     let agent_natural = crate::theme::text_width(
@@ -1843,7 +1903,10 @@ pub fn show_composer_hinted(
                     } else {
                         mode_menu(ui, theme, &modes, &mut settings, &mut output);
                     }
-                    if let (Some(approvals), Some(mode)) = (approvals.as_deref(), allow_mode) {
+                    if let Some(his) = his {
+                        output.his = allow::show_his(ui, theme, his);
+                    } else if let (Some(approvals), Some(mode)) = (approvals.as_deref(), allow_mode)
+                    {
                         let engine = pairs.lead_spec(&settings).engine;
                         output.allow = allow::show(
                             ui,
@@ -1869,7 +1932,18 @@ pub fn show_composer_hinted(
                                 && !session_ui.images.pending()
                                 && !session_ui.queue.in_flight()
                                 && (draft_has_content(session_ui) || session_ui.queue.held()));
-                        if running {
+                        let mic = match host {
+                            Host::Assistant(mic) if !can_send && mic != Mic::None => {
+                                let idle = any_installed
+                                    && !session_ui.sending
+                                    && !session_ui.images.pending();
+                                idle.then_some(mic)
+                            }
+                            _ => None,
+                        };
+                        if let Some(mic) = mic {
+                            output.talk = mic_button(ui, theme, rect, &send, mic);
+                        } else if running {
                             AgentControl::button("composer.stop", "Stop")
                                 .action("session.interrupt")
                                 .attach(ui, &send);
@@ -1890,7 +1964,9 @@ pub fn show_composer_hinted(
                                 .enabled(can_send, reason)
                                 .attach(ui, &send);
                         }
-                        let fill = if running {
+                        let fill = if mic.is_some() {
+                            Color32::TRANSPARENT
+                        } else if running {
                             c.error
                         } else if can_send {
                             c.primary_bg
@@ -1902,7 +1978,11 @@ pub fn show_composer_hinted(
                         ui.painter().text(
                             rect.center(),
                             egui::Align2::CENTER_CENTER,
-                            if running { "■" } else { "↑" },
+                            match (mic.is_some(), running) {
+                                (true, _) => "",
+                                (_, true) => "■",
+                                _ => "↑",
+                            },
                             font_semibold(theme.text.small),
                             theme.send_ink(can_send),
                         );

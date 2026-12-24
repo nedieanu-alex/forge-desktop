@@ -145,6 +145,10 @@ impl DataDir {
         Ok(dir)
     }
 
+    pub fn voice_path(&self) -> PathBuf {
+        self.0.join("voice")
+    }
+
     pub fn db_path(&self) -> PathBuf {
         self.0.join("forge.db")
     }

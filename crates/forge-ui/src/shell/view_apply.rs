@@ -61,7 +61,8 @@ impl Shell {
                     .state
                     .sessions
                     .iter()
-                    .any(|row| row.session.id == session);
+                    .any(|row| row.session.id == session)
+                    || self.assistant.state.session() == Some(session);
                 if here {
                     self.show_session(session);
                 } else {

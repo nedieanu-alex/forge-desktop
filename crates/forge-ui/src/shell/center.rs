@@ -248,14 +248,18 @@ impl Shell {
             .cloned();
         let area = ui.max_rect();
         if let Some(row) = &row {
-            ui.add_space(6.0);
-            let header_rect =
-                egui::Rect::from_min_max(ui.cursor().min, egui::pos2(area.right(), area.bottom()));
+            ui.add_space(self.theme.space.s10);
+            let row_height = self.theme.title_row();
+            let header_rect = egui::Rect::from_min_max(
+                ui.cursor().min,
+                egui::pos2(area.right(), ui.cursor().top() + row_height),
+            );
             let mut header_ui = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(header_rect)
-                    .layout(*ui.layout()),
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
             );
+            header_ui.set_min_height(row_height);
             header_ui.shrink_clip_rect(header_rect);
             let header_width = header_rect.width();
             let room = |worktree: bool, text: bool| {
@@ -264,7 +268,7 @@ impl Shell {
             let worktree_chip = room(true, true) >= 120.0;
             let checkpoint_text = room(worktree_chip, true) >= 48.0;
             let title_room = room(worktree_chip, checkpoint_text).max(48.0);
-            header_ui.horizontal(|ui| {
+            header_ui.scope(|ui| {
                 ui.add_space(18.0);
                 ui.scope(|ui| {
                     ui.set_max_width(title_room);

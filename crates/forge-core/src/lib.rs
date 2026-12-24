@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod acp;
 pub mod agent;
+pub mod alone;
 pub mod attach;
 pub mod bench_verdict;
 pub mod browser;
@@ -43,6 +44,7 @@ pub mod surface;
 pub mod title;
 pub mod ui_drive;
 pub mod views_m8;
+pub mod voice_pack;
 
 pub type UnixMs = i64;
 

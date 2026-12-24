@@ -14,6 +14,7 @@ pub struct UiState {
     pub usage_window: Option<String>,
     pub usage_side: Option<String>,
     pub palette_recent: Vec<String>,
+    pub assistant_chat_hidden: bool,
 }
 
 impl UiState {

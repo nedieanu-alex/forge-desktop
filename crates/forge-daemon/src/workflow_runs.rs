@@ -683,6 +683,14 @@ pub(crate) async fn decide_gate(
         .map_err(|_| WorkflowRefusal::NoGate { run, waiting: None })
 }
 
+pub(crate) fn stop_running(shared: &Shared) -> u32 {
+    let active = lock(&shared.workflow_runs.active);
+    for run in active.values() {
+        run.cancel.send_replace(true);
+    }
+    u32::try_from(active.len()).unwrap_or(u32::MAX)
+}
+
 async fn wait_done(mut done: watch::Receiver<bool>) {
     let _ = tokio::time::timeout(CANCEL_WAIT, done.wait_for(|done| *done)).await;
 }

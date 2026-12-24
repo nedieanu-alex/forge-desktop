@@ -75,6 +75,7 @@ pub enum PlanUsageMode {
 pub struct ModeArgs {
     pub read_only: &'static [&'static str],
     pub build: &'static [&'static str],
+    pub full: &'static [&'static str],
 }
 
 pub struct CliSpec {
@@ -139,6 +140,7 @@ fn builtin_specs() -> Vec<CliSpec> {
             mode_args: ModeArgs {
                 read_only: &["--permission-mode", "plan"],
                 build: &["--permission-mode", "acceptEdits"],
+                full: &["--permission-mode", "acceptEdits"],
             },
             model_args: &["--model", MODEL_PLACEHOLDER],
             effort_args: &["--effort", EFFORT_PLACEHOLDER],
@@ -182,6 +184,7 @@ fn builtin_specs() -> Vec<CliSpec> {
             mode_args: ModeArgs {
                 read_only: &["-c", "sandbox_mode=\"read-only\""],
                 build: &["-c", "sandbox_mode=\"workspace-write\""],
+                full: &["-c", "sandbox_mode=\"danger-full-access\""],
             },
             model_args: &["-m", MODEL_PLACEHOLDER],
             effort_args: &["-c", "model_reasoning_effort=\"{effort}\""],
@@ -267,6 +270,7 @@ impl CliRegistry {
 
         let mode_args = match req.mode {
             crate::backend::TurnMode::ReadOnly => spec.mode_args.read_only,
+            crate::backend::TurnMode::Build if req.full_control.is_some() => spec.mode_args.full,
             crate::backend::TurnMode::Build => spec.mode_args.build,
         };
         let tuning = req
@@ -306,6 +310,16 @@ impl CliRegistry {
                     part.replace(EFFORT_PLACEHOLDER, effort.as_str()),
                 ));
             }
+        }
+
+        if let Some(file) = req
+            .claude_settings
+            .as_ref()
+            .filter(|_| kind == EngineKind::Claude)
+        {
+            let mut flag = OsString::from("--settings=");
+            flag.push(file);
+            args.push(flag);
         }
 
         if let Some(mcp) = &req.mcp {
@@ -487,6 +501,9 @@ impl CliRegistry {
             .iter()
             .map(|(k, v)| (OsString::from(k), OsString::from(v)))
             .collect();
+        if req.notes_only && kind == EngineKind::Claude {
+            env.push(("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into()));
+        }
         if let Some(tuning) = tuning {
             env.extend(
                 tuning

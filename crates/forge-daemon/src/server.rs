@@ -60,6 +60,7 @@ pub(crate) struct Shared {
     pub(crate) ui: Arc<crate::ui_wire::UiHosts>,
     pub(crate) view: crate::view_wire::ViewSlot,
     pub(crate) assistant_open: tokio::sync::Mutex<()>,
+    pub(crate) voice: crate::voice_wire::Voice,
     pub(crate) approvals: Arc<crate::approvals::Approvals>,
     pub(crate) approval_wait: Duration,
     pub(crate) store: Arc<dyn Store>,
@@ -98,9 +99,15 @@ pub(crate) struct Shared {
     max_frame: usize,
     shutdown: watch::Sender<bool>,
     me: std::sync::Weak<Shared>,
+    pub(crate) alone_step: tokio::sync::Mutex<()>,
+    pub(crate) alone_read: std::sync::atomic::AtomicI64,
 }
 
 impl Shared {
+    pub(crate) fn weak(&self) -> std::sync::Weak<Shared> {
+        self.me.clone()
+    }
+
     pub(crate) fn arc(&self) -> Option<Arc<Shared>> {
         self.me.upgrade()
     }
@@ -222,6 +229,7 @@ pub async fn serve_locked(
     );
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("forge"));
     turns.configure_lead_mcp(LeadMcp {
+        claude_home: forge_paths::engine_homes::claude_home(),
         exe,
         data_dir: config.data.root().to_path_buf(),
         max_wait_s: crate::turns::MAX_WAIT_S,
@@ -309,6 +317,7 @@ pub async fn serve_locked(
         ui: Arc::default(),
         view: crate::view_wire::ViewSlot::default(),
         assistant_open: tokio::sync::Mutex::default(),
+        voice: crate::voice_wire::Voice::new(config.data.clone(), config.voice_pack.clone()),
         approvals,
         autostart: config.autostart.clone(),
         pc: crate::pc_wire::PcSlot::new(config.pc.clone()),
@@ -360,9 +369,13 @@ pub async fn serve_locked(
         max_frame: config.max_frame_bytes,
         shutdown: shutdown_tx,
         me: me.clone(),
+        alone_step: tokio::sync::Mutex::new(()),
+        alone_read: std::sync::atomic::AtomicI64::new(0),
     });
     crate::planner_wire::spawn_watcher(&shared);
     crate::goal_wire::spawn(crate::goal_wire::GoalCtx::of(&shared));
+    crate::alone_wire::restarted(&shared).await;
+    crate::alone_wire::spawn(&shared);
     crate::evidence_runs::fail_running_at_start(shared.store.as_ref());
     crate::seo_runs::fail_running_at_start(shared.store.as_ref());
     crate::seo_wire::deep::stop_running_at_start(shared.store.as_ref());
@@ -410,6 +423,7 @@ pub async fn serve_locked(
     crate::workflow_runs::cancel_all(&shared).await;
     shared.seo_deeps.stop_all().await;
     shared.seo_runs.cancel_all().await;
+    shared.voice.stop().await;
     shared.turns.shutdown().await;
     shared.index_router.shutdown().await;
     shared.browser.shutdown().await;
@@ -992,12 +1006,29 @@ pub(crate) async fn handle_request(
                 .map_err(|err| turn_error(&err))?;
             Ok((engines_reply(shared).await, None))
         }
-        Request::StartTurn(start) => shared
-            .turns
-            .start_turn(start)
+        Request::StartTurn(start) => {
+            crate::alone_wire::person_wrote(shared, start.session).await;
+            let started = shared.turns.start_turn(start).await;
+            started
+                .map(|turn| (Reply::TurnStarted { turn }, None))
+                .map_err(|err| turn_error(&err))
+        }
+        Request::StartSpokenTurn(start) => {
+            crate::alone_wire::person_wrote(shared, start.session).await;
+            let started = shared.turns.start_spoken_turn(start).await;
+            started
+                .map(|turn| (Reply::TurnStarted { turn }, None))
+                .map_err(|err| turn_error(&err))
+        }
+        Request::VoicePack { call } => crate::voice_wire::call(shared, call)
             .await
-            .map(|turn| (Reply::TurnStarted { turn }, None))
-            .map_err(|err| turn_error(&err)),
+            .map(|reply| (reply, None)),
+        Request::VoiceState => crate::voice_wire::status(shared)
+            .await
+            .map(|reply| (reply, None)),
+        Request::Talking { talk } => {
+            crate::voice_wire::talking(shared, talk).map(|reply| (reply, None))
+        }
         Request::InterruptTurn { turn } => {
             shared.turns.interrupt_turn(turn).await;
             Ok((Reply::TurnInterrupted, None))
@@ -1237,6 +1268,17 @@ pub(crate) async fn handle_request(
                 SessionCall::AssistantOpen { project } => {
                     crate::assistant_wire::open(shared, project).await
                 }
+                SessionCall::AssistantNotes => crate::assistant_wire::notes(shared, None).await,
+                SessionCall::AssistantSaveNotes { text, was } => {
+                    crate::assistant_wire::notes(shared, Some((text, was))).await
+                }
+                SessionCall::AssistantAlone { on, report } => {
+                    crate::alone_wire::set(shared, on, report).await
+                }
+                SessionCall::AssistantReportSeen { ended_ms } => {
+                    crate::alone_wire::seen(shared, ended_ms).await
+                }
+                SessionCall::StopAll => crate::alone_wire::stop_all(shared).await,
             }?;
             Ok((reply, None))
         }
@@ -1244,7 +1286,32 @@ pub(crate) async fn handle_request(
             use forge_core::ipc_settings::SettingsCall;
             let reply = match call {
                 SettingsCall::Read { project } => crate::settings_wire::read(shared, project).await,
-                SettingsCall::Set(set) => crate::settings_wire::set(shared, set).await,
+                SettingsCall::Set(set) => {
+                    let all = set.key == forge_core::settings::FULL_CONTROL
+                        && set.value == Some(serde_json::Value::Bool(true));
+                    let his_full = set.key == forge_core::settings::ASSISTANT_PERMISSIONS
+                        && set.value == Some(forge_core::settings::ASSISTANT_FULL.into());
+                    let reply = crate::settings_wire::set(shared, set).await;
+                    let saved = matches!(
+                        &reply,
+                        Ok(Reply::Settings { reply }) if !matches!(
+                            reply,
+                            forge_core::ipc_settings::SettingsReply::Refused(_)
+                        )
+                    );
+                    if his_full && saved {
+                        let rule = crate::his_rules::rule(
+                            forge_core::ProjectId(0),
+                            forge_core::surface::approval::FULL,
+                        );
+                        Box::pin(crate::approvals::allow_waiting(shared, connection, &rule)).await;
+                    }
+                    if all && saved {
+                        let rule = crate::rules_wire::everywhere(forge_core::ProjectId(0));
+                        Box::pin(crate::approvals::allow_waiting(shared, connection, &rule)).await;
+                    }
+                    reply
+                }
                 SettingsCall::Search { query } => Ok(Reply::Settings {
                     reply: forge_core::ipc_settings::SettingsReply::Hits(
                         forge_core::settings_pages::search(&query),
@@ -1645,7 +1712,7 @@ fn recent_projects(store: &dyn Store) -> Result<Vec<forge_core::Project>, StoreE
     let latest: std::collections::HashMap<_, _> =
         store.project_last_active()?.into_iter().collect();
     let mut keyed = Vec::new();
-    for project in store.projects()? {
+    for project in crate::assistant_wire::listed(store)? {
         if !project.root.is_dir() {
             continue;
         }

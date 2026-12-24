@@ -27,6 +27,7 @@ use forge_core::ipc_term::{TermId, TermSize, TermSpec};
 use forge_core::ipc_workflow::WorkflowCall;
 use forge_core::surface::approval::ApprovalCall;
 use forge_core::surface::grants::{APPROVAL_RULE_ADD, APPROVAL_RULE_REMOVE};
+use forge_core::voice_pack::{TalkState, VoicePackCall};
 use forge_core::{Event, ProjectId, SessionId, Topic};
 use forge_daemon::client::{Client, TermStream};
 use forge_paths::DataDir;
@@ -74,9 +75,21 @@ enum LinkCommand {
         id: PortCommandId,
         project: ProjectId,
     },
+    AssistantCall {
+        id: PortCommandId,
+        call: SessionCall,
+    },
     StartTurn {
         id: PortCommandId,
         start: StartTurn,
+        spoken: bool,
+    },
+    VoicePack {
+        id: PortCommandId,
+        call: VoicePackCall,
+    },
+    Talking {
+        talk: TalkState,
     },
     InterruptTurn {
         id: PortCommandId,
@@ -289,7 +302,9 @@ impl LinkCommand {
                 PortOperation::CreateSession
             }
             LinkCommand::Assistant { .. } => PortOperation::Assistant,
+            LinkCommand::AssistantCall { .. } => PortOperation::AssistantCall,
             LinkCommand::StartTurn { .. } => PortOperation::StartTurn,
+            LinkCommand::VoicePack { .. } | LinkCommand::Talking { .. } => PortOperation::VoicePack,
             LinkCommand::InterruptTurn { .. } => PortOperation::InterruptTurn,
             LinkCommand::Goal { .. } => PortOperation::Goal,
             LinkCommand::Question { .. } => PortOperation::Question,
@@ -356,7 +371,9 @@ impl LinkCommand {
             | LinkCommand::CreateSession { id, .. }
             | LinkCommand::Assistant { id, .. }
             | LinkCommand::AssistantOpen { id, .. }
+            | LinkCommand::AssistantCall { id, .. }
             | LinkCommand::StartTurn { id, .. }
+            | LinkCommand::VoicePack { id, .. }
             | LinkCommand::InterruptTurn { id, .. }
             | LinkCommand::Goal { id, .. }
             | LinkCommand::Question { id, .. }
@@ -401,6 +418,7 @@ impl LinkCommand {
             | LinkCommand::LoadUiState { id }
             | LinkCommand::Engines { id, .. } => *id,
             LinkCommand::SaveLastProject { .. }
+            | LinkCommand::Talking { .. }
             | LinkCommand::SaveProjectLayout { .. }
             | LinkCommand::SaveProjectSeen { .. }
             | LinkCommand::SaveUiState { .. }
@@ -837,8 +855,28 @@ impl AgentPort for AgentLink {
         self.issue(|id| LinkCommand::AssistantOpen { id, project })
     }
 
+    fn assistant_call(&mut self, call: SessionCall) -> PortCommandId {
+        self.issue(|id| LinkCommand::AssistantCall { id, call })
+    }
+
     fn start_turn(&mut self, start: StartTurn) -> PortCommandId {
-        self.issue(|id| LinkCommand::StartTurn { id, start })
+        self.issue(|id| LinkCommand::StartTurn {
+            id,
+            start,
+            spoken: false,
+        })
+    }
+
+    fn start_spoken_turn(&mut self, start: StartTurn) -> PortCommandId {
+        self.issue(|id| LinkCommand::StartTurn {
+            id,
+            start,
+            spoken: true,
+        })
+    }
+
+    fn voice_pack(&mut self, call: VoicePackCall) -> PortCommandId {
+        self.issue(|id| LinkCommand::VoicePack { id, call })
     }
 
     fn interrupt_turn(&mut self, turn: TurnId) -> PortCommandId {
@@ -964,6 +1002,10 @@ impl AgentPort for AgentLink {
 
     fn load_project_seen(&mut self) -> PortCommandId {
         self.issue(|id| LinkCommand::LoadProjectSeen { id })
+    }
+
+    fn talking(&mut self, talk: TalkState) {
+        let _ = self.tx.send(LinkCommand::Talking { talk });
     }
 
     fn save_project_seen(&mut self, json: String) {
@@ -1373,7 +1415,9 @@ fn spawn_command(client: Arc<Client>, command: LinkCommand, queue: EventQueue) {
 
 fn keeps_order(command: &LinkCommand) -> bool {
     match command {
-        LinkCommand::UpdateSession { .. } | LinkCommand::StartTurn { .. } => true,
+        LinkCommand::UpdateSession { .. }
+        | LinkCommand::StartTurn { .. }
+        | LinkCommand::Talking { .. } => true,
         LinkCommand::Act { action, .. } => {
             matches!(action.as_str(), APPROVAL_RULE_ADD | APPROVAL_RULE_REMOVE)
         }
@@ -1395,6 +1439,12 @@ fn spawn_session_writer(
 }
 
 async fn run_command(client: Arc<Client>, command: LinkCommand, queue: EventQueue) {
+    if let LinkCommand::Talking { talk } = command {
+        if let Err(err) = client.talking(talk).await {
+            tracing::warn!(%err, "the service was not told about the conversation");
+        }
+        return;
+    }
     let id = command.id();
     let operation = command.operation();
     {
@@ -1435,6 +1485,16 @@ async fn run_command(client: Arc<Client>, command: LinkCommand, queue: EventQueu
                     SessionReply::Refused(err) => Err(err.to_string()),
                     other => Err(format!("unexpected session reply: {other:?}")),
                 }),
+            LinkCommand::AssistantCall { call, .. } => client
+                .session(call)
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|reply| match reply {
+                    SessionReply::Refused(err) => Err(err.to_string()),
+                    reply => Ok(PortOutcome::AssistantReply {
+                        reply: Box::new(reply),
+                    }),
+                }),
             LinkCommand::AssistantOpen { project, .. } => client
                 .session(SessionCall::AssistantOpen { project })
                 .await
@@ -1446,10 +1506,20 @@ async fn run_command(client: Arc<Client>, command: LinkCommand, queue: EventQueu
                     SessionReply::Refused(err) => Err(err.to_string()),
                     other => Err(format!("unexpected session reply: {other:?}")),
                 }),
-            LinkCommand::StartTurn { start, .. } => client
-                .start_turn(start)
+            LinkCommand::StartTurn { start, spoken, .. } => {
+                let started = if spoken {
+                    client.start_spoken_turn(start).await
+                } else {
+                    client.start_turn(start).await
+                };
+                started
+                    .map(|turn| PortOutcome::TurnStarted { turn })
+                    .map_err(|e| e.to_string())
+            }
+            LinkCommand::VoicePack { call, .. } => client
+                .voice_pack(call)
                 .await
-                .map(|turn| PortOutcome::TurnStarted { turn })
+                .map(|view| PortOutcome::VoicePack { view })
                 .map_err(|e| e.to_string()),
             LinkCommand::InterruptTurn { turn, .. } => client
                 .interrupt_turn(turn)
@@ -1733,6 +1803,7 @@ async fn run_command(client: Arc<Client>, command: LinkCommand, queue: EventQueu
             | LinkCommand::LoadUiState { .. }
             | LinkCommand::SaveUiState { .. }
             | LinkCommand::FilesSaved { .. }
+            | LinkCommand::Talking { .. }
             | LinkCommand::TermSubscribe { .. } => {
                 unreachable!("store-backed commands are answered by the worker")
             }

@@ -21,6 +21,13 @@ fn codex_home_from(codex_home: Option<OsString>, user_home: Option<OsString>) ->
         .map(|home| PathBuf::from(home).join(".codex"))
 }
 
+pub fn claude_home() -> Option<PathBuf> {
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| crate::os::home_dir().map(|home| home.join(".claude")))
+}
+
 /// Codex's own model list, refreshed by Codex itself.
 pub fn codex_models_cache() -> Option<PathBuf> {
     codex_home().map(|home| home.join("models_cache.json"))

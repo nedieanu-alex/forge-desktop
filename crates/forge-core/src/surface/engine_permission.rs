@@ -4,6 +4,7 @@ use serde_json::Value;
 use super::approval::{Intent, input_targets};
 use super::catalogue::cut;
 use super::grants::PERSON_PAGE;
+use super::mcp::names_a_secret;
 use super::plugins::redact_secrets;
 
 pub const PERMISSION_TOOL: &str = "permission_prompt";
@@ -12,6 +13,8 @@ pub const BASH_ANY: &str = "bash";
 pub const TOOL_ANY: &str = "tool";
 const BASH_PREFIX: &str = "bash.";
 const TOOL_PREFIX: &str = "tool.";
+const EXACT_PREFIX: &str = "only:";
+const EXACT_BYTES: usize = 2_000;
 pub const MAX_INPUT_BYTES: usize = 64 * 1024;
 pub const MAX_TOOL_NAME_BYTES: usize = 128;
 const MAX_TOOL_USE_ID_BYTES: usize = 128;
@@ -255,8 +258,24 @@ pub fn rule_key(ask: &PermissionAsk) -> String {
     }
 }
 
+pub fn exact_key(ask: &PermissionAsk) -> Option<String> {
+    engine_rule_refusal(&rule_key(ask))?;
+    let command = shell_command(ask)?;
+    let key = format!("{EXACT_PREFIX}{}:{command}", ask.tool_name);
+    engine_rule_refusal(&key).is_none().then_some(key)
+}
+
+pub fn exact_command(id: &str) -> Option<&str> {
+    let (tool, command) = id.strip_prefix(EXACT_PREFIX)?.split_once(':')?;
+    is_shell(tool).then_some(command)
+}
+
 pub fn is_engine_action(id: &str) -> bool {
-    id == BASH_ANY || id == TOOL_ANY || id.starts_with(BASH_PREFIX) || id.starts_with(TOOL_PREFIX)
+    id == BASH_ANY
+        || id == TOOL_ANY
+        || [BASH_PREFIX, TOOL_PREFIX, EXACT_PREFIX]
+            .iter()
+            .any(|prefix| id.starts_with(prefix))
 }
 
 pub fn is_own_tool(id: &str) -> bool {
@@ -273,6 +292,22 @@ pub fn engine_rule_refusal(id: &str) -> Option<String> {
         return Some(
             "this tool's name is too long or unusual for a rule, so it asks every time".to_owned(),
         );
+    }
+    if id.starts_with(EXACT_PREFIX) {
+        return match exact_command(id) {
+            Some(command) if command.trim().is_empty() => {
+                Some("a rule for one command needs the command".to_owned())
+            }
+            Some(command) if command.len() > EXACT_BYTES => {
+                Some("this command is too long to be saved, so it asks every time".to_owned())
+            }
+            Some(command) if holds_a_secret(command) => Some(
+                "this command seems to hold a password or a key, which Forge does not save, so it asks every time"
+                    .to_owned(),
+            ),
+            Some(_) => None,
+            None => Some("a rule for one command names Bash or PowerShell".to_owned()),
+        };
     }
     if let Some(program) = id.strip_prefix(BASH_PREFIX) {
         if !rule_name(program) || program.len() > PROGRAM_BYTES {
@@ -302,6 +337,68 @@ pub fn engine_rule_refusal(id: &str) -> Option<String> {
         "`{}` is not an engine permission; they look like bash.git or tool.WebFetch",
         cut(id, 64)
     ))
+}
+
+fn secret_name(name: &str) -> bool {
+    let name = name
+        .rsplit([':', '$', '{'])
+        .next()
+        .unwrap_or(name)
+        .trim_start_matches('-')
+        .replace('-', "_")
+        .to_ascii_uppercase();
+    names_a_secret(&name)
+        || ["PASS", "_PWD", "PASSPHRASE", "AUTH"]
+            .iter()
+            .any(|end| name.ends_with(end))
+}
+
+fn holds_a_secret(command: &str) -> bool {
+    let plain = |value: &str| !value.is_empty() && !value.starts_with(['$', '-', '%']);
+    let lower = command.to_ascii_lowercase();
+    if redact_secrets(command) != command
+        || lower.contains("authorization:")
+        || lower.contains("securestring")
+    {
+        return true;
+    }
+    let signed_in_address = lower.split("://").skip(1).any(|rest| {
+        let place = rest
+            .split(|c: char| c == '/' || c.is_whitespace() || c == '"' || c == '\'')
+            .next()
+            .unwrap_or_default();
+        place.rsplit_once('@').is_some_and(|(who, _)| {
+            who.split_once(':')
+                .is_some_and(|(_, password)| plain(password))
+        })
+    });
+    if signed_in_address {
+        return true;
+    }
+    let short_password = ["mysql", "mariadb", "sshpass"]
+        .iter()
+        .any(|program| lower.contains(program));
+    let spaced = command.replace(" = ", "=").replace("= ", "=");
+    let words: Vec<&str> = spaced
+        .split(|c: char| c.is_whitespace() || "\"';&|()`".contains(c))
+        .filter(|word| !word.is_empty())
+        .collect();
+    words.iter().enumerate().any(|(at, word)| {
+        let next = words.get(at + 1).copied().unwrap_or_default();
+        if let Some((name, value)) = word.split_once('=') {
+            return secret_name(name) && plain(if value.is_empty() { next } else { value });
+        }
+        if let Some(name) = word.strip_suffix(':') {
+            return secret_name(name) && plain(next);
+        }
+        let login = ["-u", "--user", "--proxy-user", "-U"].contains(word)
+            && next.split_once(':').is_some_and(|(who, password)| {
+                plain(password) && !(who.parse::<u32>().is_ok() && password.parse::<u32>().is_ok())
+            });
+        login
+            || (word.starts_with('-') && secret_name(word) && plain(next))
+            || (short_password && word.starts_with("-p"))
+    })
 }
 
 pub fn command_line(ask: &PermissionAsk) -> String {

@@ -651,6 +651,7 @@ pub(crate) fn head_message(
             .layout(Layout::top_down(Align::LEFT)),
     );
     let sent = show_head_composer(&mut composer_ui, theme, state.ui_for(session), input);
+    crate::composer::place::cover(ui.ctx(), composer_ui.min_rect());
     crate::composer::place::record(
         ui.ctx(),
         "head",

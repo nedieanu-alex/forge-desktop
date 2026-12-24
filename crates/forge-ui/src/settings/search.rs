@@ -67,8 +67,7 @@ pub fn show_nav(ui: &mut Ui, theme: &Theme, state: &mut SettingsState, cx: &mut 
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = theme.space.s2;
             for section in shown_sections(&pages) {
-                let badge = state.counts.badge(section.title, cx);
-                section_row(ui, theme, section, &pages, badge, &mut state.page);
+                section_row(ui, theme, section, &pages, &mut state.page);
             }
         });
     scroll_bars(ui, scroll.id);
@@ -210,7 +209,6 @@ fn section_row(
     theme: &Theme,
     section: &SettingsSection,
     matching: &[Page],
-    badge: Option<usize>,
     selected: &mut Page,
 ) {
     let c = theme.colors;
@@ -248,25 +246,7 @@ fn section_row(
         Rect::from_center_size(tile.center(), vec2(glyph, glyph)),
         ink,
     );
-    let mut right = rect.right() - theme.space.s10;
-    if let Some(count) = badge {
-        let galley = ui.painter().layout_no_wrap(
-            count.to_string(),
-            font_regular(theme.text.meta),
-            if on { c.accent_ink } else { c.text_muted },
-        );
-        let width = (galley.size().x + theme.space.s14).max(theme.space.s22);
-        let height = galley.size().y + theme.space.s2;
-        let pill = Rect::from_min_size(
-            pos2(right - width, rect.center().y - height / 2.0),
-            vec2(width, height),
-        );
-        ui.painter()
-            .rect_filled(pill, CornerRadius::same(theme.radii.r9), tile_fill);
-        ui.painter()
-            .galley(pill.center() - galley.size() / 2.0, galley, c.text_muted);
-        right = pill.left() - theme.space.s8;
-    }
+    let right = rect.right() - theme.space.s10;
     let left = tile.right() + theme.space.s12;
     let name = kit::elided(
         ui,

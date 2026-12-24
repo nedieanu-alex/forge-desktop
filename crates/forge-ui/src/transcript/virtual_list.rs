@@ -25,6 +25,7 @@ const KEPT_WIDTHS: usize = 4;
 #[derive(Debug, Default)]
 struct WidthLayout {
     heights: HashMap<usize, f32>,
+    guesses: HashMap<usize, f32>,
     prefix: Vec<f32>,
     dirty: bool,
     last_used: u64,
@@ -179,6 +180,18 @@ impl VirtualList {
         layout.dirty |= changed;
     }
 
+    pub fn guess_many(&mut self, width: f32, guesses: HashMap<usize, f32>) {
+        let layout = self.layout_for(width);
+        layout.guesses = guesses;
+        layout.dirty = true;
+    }
+
+    pub fn is_measured(&self, width: f32, index: usize) -> bool {
+        self.layouts
+            .get(&width_key(width))
+            .is_some_and(|layout| layout.heights.contains_key(&index))
+    }
+
     /// Measure one block while preserving the visual position of `scroll_offset` when
     /// content above the anchor changes height. Returns the adjusted scroll offset.
     pub fn measure_anchored(
@@ -320,7 +333,9 @@ impl VirtualList {
             prefix.push(0.0);
             let mut sum = 0.0;
             for index in 0..len {
-                sum += layout.heights.get(&index).copied().unwrap_or(estimated);
+                let known = layout.heights.get(&index);
+                let height = known.or_else(|| layout.guesses.get(&index));
+                sum += height.copied().unwrap_or(estimated);
                 prefix.push(sum);
             }
             layout.prefix = prefix;

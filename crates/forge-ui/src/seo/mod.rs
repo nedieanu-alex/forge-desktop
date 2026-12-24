@@ -1035,10 +1035,8 @@ pub fn show(ui: &mut Ui, state: &mut SeoState, port: &mut dyn AgentPort, cx: &mu
 
     let full = ui.available_rect_before_wrap();
     ui.painter().rect_filled(full, 0.0, theme.colors.bg);
-    let bar = Rect::from_min_max(
-        full.min,
-        pos2(full.left() + theme.sizes.activity_bar, full.bottom()),
-    );
+    let bar_width = theme.sizes.activity_bar + theme.space.s4;
+    let bar = Rect::from_min_max(full.min, pos2(full.left() + bar_width, full.bottom()));
     let gap = gap(&theme);
     let left_rect = Rect::from_min_max(
         pos2(bar.right() + gap, full.top()),
@@ -1046,7 +1044,7 @@ pub fn show(ui: &mut Ui, state: &mut SeoState, port: &mut dyn AgentPort, cx: &mu
     );
     let wide = !matches!(state.screen, View::Overview | View::Deep)
         && full.width()
-            >= theme.sizes.activity_bar
+            >= bar_width
                 + theme.sizes.explorer
                 + theme.sizes.browser_panel
                 + CENTRE_MIN_WITH_SIDE

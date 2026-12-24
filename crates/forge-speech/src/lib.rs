@@ -1,0 +1,26 @@
+pub mod brain;
+pub mod devices;
+mod ear;
+mod echo;
+mod fault;
+mod gguf;
+mod maths;
+mod mouth;
+mod onnx;
+pub mod pc;
+pub mod pretend;
+mod resample;
+pub mod room;
+mod sound;
+mod stretch;
+pub mod talk;
+mod tensors;
+mod text;
+pub mod turns;
+pub mod voice;
+pub mod wav;
+pub mod words;
+
+pub use fault::{Fault, Result};
+pub use resample::Resampler;
+pub use sound::RATE;

@@ -1,3 +1,4 @@
+mod awake;
 mod fake;
 #[cfg(not(windows))]
 mod off;
@@ -11,6 +12,7 @@ mod worker;
 
 use std::sync::Arc;
 
+pub use awake::Awake;
 pub use fake::{FakeControl, FakePc};
 pub use rules::{TEXT_MAX_CHARS, app_refusal, is_secret, language_refusal, step_refusal};
 pub use types::{

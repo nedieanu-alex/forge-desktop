@@ -70,6 +70,14 @@ fn resolved(rows: &[SettingRow], project: ProjectId, spec: &SettingSpec) -> Sett
     }
 }
 
+pub(crate) fn app_value(s: &dyn forge_store::Store, key: &str) -> Result<Value, StoreError> {
+    let Some(spec) = setting(key) else {
+        return Ok(Value::Null);
+    };
+    let rows = s.settings_rows(ProjectId(APP_LAYER))?;
+    Ok(resolved(&rows, ProjectId(APP_LAYER), spec).value)
+}
+
 pub(crate) async fn value(
     shared: &Shared,
     project: ProjectId,

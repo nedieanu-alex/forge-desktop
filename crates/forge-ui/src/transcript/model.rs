@@ -199,7 +199,15 @@ impl TranscriptModel {
                 attachments,
                 ..
             } => {
+                let woken = forge_core::alone::wake_text(prompt);
                 let index = match forge_core::goal::check_text(prompt) {
+                    _ if let Some(why) = woken => self.push_block(Block::Notice {
+                        kind: NoticeKind::Info,
+                        text: format!(
+                            "Working alone \u{b7} {}",
+                            why.split_inclusive('.').next().unwrap_or(why)
+                        ),
+                    }),
                     Some(goal) => self.push_block(Block::GoalCheck {
                         text: goal.to_owned(),
                         rewound: false,

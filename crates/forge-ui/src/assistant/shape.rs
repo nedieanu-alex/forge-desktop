@@ -15,6 +15,8 @@ const MARK: usize = 9;
 const HALF: usize = TICKS / 2;
 const RING_AT: f32 = 1.17;
 const VOICE_TICK: f32 = 0.23;
+const MOUTH: usize = 30;
+const QUIET: f32 = 0.02;
 pub const REACH: f32 = 1.46;
 const CROWDED: f32 = 44.0;
 const MAX_ARCS: u8 = 3;
@@ -25,7 +27,7 @@ const TICK_SECONDS: f32 = 0.030;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Mood {
     Resting,
-    Listening,
+    Listening { level: f32 },
     Thinking,
     Working { running: u8, own_turn: bool },
     Speaking { level: f32 },
@@ -66,7 +68,7 @@ pub fn mood(facts: &MoodFacts) -> Mood {
         return Mood::Thinking;
     }
     if facts.typing {
-        return Mood::Listening;
+        return Mood::Listening { level: 0.0 };
     }
     Mood::Resting
 }
@@ -77,6 +79,7 @@ pub fn next_frame(mood: Mood, still: bool, focused: bool) -> Option<Duration> {
     }
     match mood {
         Mood::Speaking { .. } => Some(FRAME),
+        Mood::Listening { level } if level > QUIET => Some(FRAME),
         Mood::Thinking | Mood::Working { own_turn: true, .. } if focused => Some(FRAME),
         _ => None,
     }
@@ -116,7 +119,7 @@ impl Pose {
         let rest = Self::REST;
         match mood {
             Mood::Resting => rest,
-            Mood::Listening => Self {
+            Mood::Listening { .. } => Self {
                 heat: 0.75,
                 down: 1.0,
                 listening: 1.0,
@@ -510,6 +513,7 @@ impl Shape {
         let mut moving = self.pose.follow(Pose::of(mood), dt);
         let level = match mood {
             Mood::Speaking { level } => level.clamp(0.0, 1.0),
+            Mood::Listening { level } if level > QUIET => level.clamp(0.0, 1.0),
             _ => 0.0,
         };
         let seconds = if level > self.voice { 0.030 } else { 0.075 };
@@ -603,7 +607,7 @@ impl Shape {
         }
     }
 
-    fn heard_at(&self, side: usize) -> f32 {
+    fn wave_at(&self, side: usize) -> f32 {
         let value = match side {
             0 => self.voice,
             _ => {
@@ -611,7 +615,19 @@ impl Shape {
                 newer + (older - newer) * (1.0 - self.between)
             }
         };
-        value.powf(1.15) * (1.0 - 0.45 * side as f32 / HALF as f32) * self.pose.speaking
+        value.powf(1.15)
+    }
+
+    fn heard_at(&self, side: usize) -> f32 {
+        self.wave_at(side) * (1.0 - 0.45 * side as f32 / HALF as f32) * self.pose.speaking
+    }
+
+    fn mouth_at(&self, side: usize) -> f32 {
+        let below = HALF - side;
+        if below >= MOUTH || self.pose.listening <= 0.0 {
+            return 0.0;
+        }
+        self.wave_at(below) * (1.0 - below as f32 / MOUTH as f32) * self.pose.listening
     }
 
     fn ticks(&self, mesh: &mut Mesh, look: &Look) {
@@ -636,7 +652,7 @@ impl Shape {
             let mut long = if tick % MARK == 0 { 0.060 } else { 0.035 };
             let mut inward = 0.0;
             let mut ink = faint;
-            let voice = self.heard_at(side);
+            let voice = self.heard_at(side).max(self.mouth_at(side));
             if voice > 0.0 {
                 long += VOICE_TICK * voice;
                 let hot = inks.accent.lerp_to_gamma(inks.bright, voice);

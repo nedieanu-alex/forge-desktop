@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use forge_core::ipc::{IpcError, IpcErrorCode};
 use forge_core::ipc_term::TermRequest;
 use forge_core::surface::BindCtx;
-use forge_core::surface::approval::EVERYTHING;
-use forge_core::surface::engine_permission::{BASH_ANY, PermissionAsk, rule_key};
+use forge_core::surface::approval::{EVERYTHING, FULL};
+use forge_core::surface::engine_permission::{BASH_ANY, PermissionAsk, exact_key, rule_key};
 use forge_core::surface::ordinary::{Shell, Typed, typed};
 use forge_core::views_m8::RuleRow;
 use forge_core::{ProjectId, SessionId};
@@ -13,7 +13,8 @@ use forge_store::StoreError;
 use serde_json::json;
 
 use crate::hub::blocking;
-use crate::permission_wire::{is_ordinary, looks_stay, place};
+use crate::permission_wire::{is_ordinary, looks_stay, names_closed_files, place};
+use crate::rules_wire::{Step, covering_step};
 use crate::server::Shared;
 use crate::surface_wire::{current_actor, current_approval};
 use crate::terminals::{resolve_shell, shell_language};
@@ -27,9 +28,12 @@ pub(crate) enum Pass {
         rule: Option<RuleRow>,
     },
     Ruled(RuleRow),
+    Closed,
     Ask {
         key: String,
+        exact: Option<String>,
         ordinary: bool,
+        forge_files: bool,
         notes: Vec<String>,
     },
 }
@@ -113,6 +117,13 @@ fn whole_lines(data: &[u8]) -> Option<Vec<String>> {
         .then_some(lines)
 }
 
+fn tool_of(shell: Shell) -> &'static str {
+    match shell {
+        Shell::Bash => "Bash",
+        Shell::PowerShell => "PowerShell",
+    }
+}
+
 fn asked(tool: &str, command: &str) -> PermissionAsk {
     PermissionAsk {
         tool_name: tool.to_owned(),
@@ -164,8 +175,13 @@ pub(crate) async fn judge(
         (Some(_), [line]) => rule_key(&asked("Bash", line)),
         _ => BASH_ANY.to_owned(),
     };
+    let exact = match (known, job.lines.as_slice()) {
+        (Some(shell), [line]) => exact_key(&asked(tool_of(shell), line)),
+        _ => None,
+    };
+    let forge_files = names_closed_files(shared, &job.lines.join("\n"), me).await;
     let ruled = |rule: RuleRow| {
-        if job.live && rule.action != EVERYTHING {
+        if job.live && !matches!(rule.action.as_str(), EVERYTHING | FULL) {
             Pass::Line {
                 leaves_a_prompt: false,
                 rule: Some(rule),
@@ -174,8 +190,25 @@ pub(crate) async fn judge(
             Pass::Ruled(rule)
         }
     };
-    if let Some(rule) = crate::rules_wire::covering(shared, &key, ctx.project, own, me).await? {
+    let step = Step {
+        key: &key,
+        exact: exact.as_deref(),
+        forge_files,
+    };
+    if let Some(rule) = covering_step(shared, step, ctx.project, own, me).await? {
         return Ok(Some(ruled(rule)));
+    }
+    let mut his = crate::his_rules::Step::NotHis;
+    if let Some(shell) = known {
+        let ask = asked(tool_of(shell), &job.lines.join("\n"));
+        his = crate::his_rules::step(shared, me, &ask, &cwd).await?;
+        if his != crate::his_rules::Step::NotHis && forge_files {
+            return Ok(Some(Pass::Closed));
+        }
+        if his == crate::his_rules::Step::Runs {
+            let rule = crate::his_rules::rule(own, crate::his_rules::CAREFUL);
+            return Ok(Some(ruled(rule)));
+        }
     }
     let ordinary = ctx.project == own
         && stays
@@ -184,22 +217,26 @@ pub(crate) async fn judge(
             .zip(place.folder.as_ref())
             .zip(job.lines.last())
             .is_some_and(|((shell, folder), line)| {
-                let tool = match shell {
-                    Shell::Bash => "Bash",
-                    Shell::PowerShell => "PowerShell",
-                };
-                is_ordinary(&asked(tool, line), folder, Some(&job.cwd))
+                is_ordinary(&asked(tool_of(shell), line), folder, Some(&job.cwd))
             });
     if ordinary && let Some(rule) = crate::rules_wire::covering_auto(shared, own, me).await? {
         return Ok(Some(ruled(rule)));
     }
-    let notes = if job.live && !job.at_prompt {
+    if forge_files && crate::rules_wire::full_for(shared, &key, ctx.project, own, me).await? {
+        return Ok(Some(Pass::Closed));
+    }
+    let mut notes = if job.live && !job.at_prompt {
         vec![NOT_AT_A_PROMPT.to_owned()]
     } else {
         Vec::new()
     };
+    if let crate::his_rules::Step::Asks(why) = his {
+        notes.push(format!("Asks because {why}"));
+    }
     Ok(Some(Pass::Ask {
         key,
+        exact,
+        forge_files,
         ordinary,
         notes,
     }))

@@ -26,6 +26,7 @@ use forge_core::ipc_term::{TermId, TermInfo, TermReply, TermRequest, TermSize, T
 use forge_core::ipc_view::{ViewCall, ViewReply};
 use forge_core::surface::{ActOutcome, ReadOutcome, SurfaceError, WaitOutcome};
 use forge_core::ui_drive::{UiCall, UiError, UiReply, UiRequest};
+use forge_core::voice_pack::{TalkState, VoicePackCall, VoicePackView};
 use forge_core::{Event, EventSeq, NewEvent, Project, ProjectId, SessionId, Topic};
 use forge_paths::{DataDir, PathsError};
 use tokio::io::{BufReader, ReadHalf, WriteHalf, split};
@@ -478,6 +479,27 @@ impl Client {
                 engines,
                 model_updates,
             } => Ok((engines, model_updates)),
+            other => unexpected(other),
+        }
+    }
+
+    pub async fn start_spoken_turn(&self, start: StartTurn) -> Result<TurnId, ClientError> {
+        match self.request(Request::StartSpokenTurn(start)).await? {
+            Reply::TurnStarted { turn } => Ok(turn),
+            other => unexpected(other),
+        }
+    }
+
+    pub async fn voice_pack(&self, call: VoicePackCall) -> Result<VoicePackView, ClientError> {
+        match self.request(Request::VoicePack { call }).await? {
+            Reply::VoicePack { view } => Ok(view),
+            other => unexpected(other),
+        }
+    }
+
+    pub async fn talking(&self, talk: TalkState) -> Result<(), ClientError> {
+        match self.request(Request::Talking { talk }).await? {
+            Reply::TalkNoted => Ok(()),
             other => unexpected(other),
         }
     }

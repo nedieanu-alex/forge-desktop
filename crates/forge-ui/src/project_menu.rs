@@ -48,16 +48,6 @@ pub const ENTRIES: &[Entry] = &[
         hint: None,
         state: ItemState::Enabled,
     },
-    Entry::Item {
-        label: copy::MENU_CLONE,
-        hint: None,
-        state: ItemState::Disabled,
-    },
-    Entry::Item {
-        label: copy::MENU_NEW_PROJECT,
-        hint: Some(copy::MENU_NEW_PROJECT_HINT),
-        state: ItemState::Disabled,
-    },
     Entry::Divider,
     Entry::Item {
         label: copy::MENU_LINK_SEO,
@@ -264,8 +254,6 @@ fn entry_id(label: &str) -> &'static str {
     match label {
         copy::PROJECT_NONE => "project.menu.none",
         copy::MENU_OPEN_FOLDER => "project.menu.open_folder",
-        copy::MENU_CLONE => "project.menu.clone",
-        copy::MENU_NEW_PROJECT => "project.menu.new",
         copy::MENU_LINK_SEO => "project.menu.link_seo",
         _ => "project.menu.item",
     }
@@ -316,13 +304,8 @@ fn item(
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
     let described = dot.badge.label(label);
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, described.as_str()));
-    let reason = if label == copy::PROJECT_NONE {
-        "a project is open"
-    } else {
-        "not built yet"
-    };
     AgentControl::menu_item(agent_id, &described)
-        .enabled(enabled, reason)
+        .enabled(enabled, "a project is open")
         .selected(state == ItemState::Active)
         .protected()
         .attach(ui, &response);

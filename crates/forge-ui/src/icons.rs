@@ -64,6 +64,15 @@ macro_rules! activity_icon {
 }
 
 activity_icon! {
+    MIC => "mic",
+    MIC_OFF => "mic-off",
+    TO_BAR => "to-bar",
+    KEYBOARD => "keyboard",
+    FULL_SCREEN => "full-screen",
+    END => "end",
+    SOUND => "sound",
+    WAVE => "wave",
+    PLAY => "play",
     SESSIONS => "sessions",
     FILES => "files",
     SEARCH => "search",

@@ -1,5 +1,5 @@
 use egui::{
-    CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, Ui, epaint::PathShape, pos2, vec2,
+    Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, Ui, epaint::PathShape, pos2, vec2,
 };
 
 use crate::drive::AgentControl;
@@ -176,6 +176,69 @@ fn usage_tooltip(ring: UsageRing) -> String {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Look {
+    pill: Option<Color32>,
+    pub(crate) icon: Color32,
+    label: Color32,
+}
+
+impl Look {
+    pub(crate) fn of(theme: &Theme, selected: bool, hot: bool, backing: Color32) -> Self {
+        let c = theme.colors;
+        let pill = if selected {
+            Some(theme.accent_tint(backing))
+        } else {
+            hot.then_some(c.hover)
+        };
+        let icon = if selected {
+            c.accent_ink
+        } else if hot {
+            c.text
+        } else {
+            c.text_muted
+        };
+        Look {
+            pill,
+            icon,
+            label: if selected || hot {
+                c.text
+            } else {
+                c.text_muted
+            },
+        }
+    }
+}
+
+pub(crate) fn paint_item(ui: &Ui, theme: &Theme, cell: Rect, label: &str, look: Look) -> Rect {
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        font_medium(theme.text.rail_label),
+        look.label,
+    );
+    let pill_h = theme.sizes.rail_pill_h;
+    let label_gap = theme.space.s6 / 2.0;
+    let total = pill_h + label_gap + galley.size().y;
+    let top = cell.center().y - total / 2.0;
+    let pill = Rect::from_min_size(
+        pos2(cell.center().x - theme.sizes.rail_pill_w / 2.0, top),
+        vec2(theme.sizes.rail_pill_w, pill_h),
+    );
+    if let Some(fill) = look.pill {
+        ui.painter()
+            .rect_filled(pill, CornerRadius::same(theme.radii.r8), fill);
+    }
+    ui.painter().galley(
+        pos2(
+            cell.center().x - galley.size().x / 2.0,
+            pill.bottom() + label_gap,
+        ),
+        galley,
+        look.label,
+    );
+    pill
+}
+
 pub fn show_rail(
     ui: &mut Ui,
     theme: &Theme,
@@ -200,46 +263,14 @@ pub fn show_rail(
         if hot {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        let ink = if usage && ring.open {
-            c.text
-        } else if selected {
-            c.accent_ink
-        } else if hot {
-            c.text
-        } else {
-            c.text_muted
-        };
-        let label_ink = if selected || hot {
-            c.text
-        } else {
-            c.text_muted
-        };
-        let galley = ui.painter().layout_no_wrap(
-            item.label().to_owned(),
-            font_medium(theme.text.rail_label),
-            label_ink,
-        );
-        let pill_h = theme.sizes.rail_pill_h;
-        let label_gap = theme.space.s6 / 2.0;
-        let total = pill_h + label_gap + galley.size().y;
-        let top = cell.center().y - total / 2.0;
-        let pill = Rect::from_min_size(
-            pos2(cell.center().x - theme.sizes.rail_pill_w / 2.0, top),
-            vec2(theme.sizes.rail_pill_w, pill_h),
-        );
+        let mut look = Look::of(theme, selected, hot, c.bg);
         if usage && ring.open {
             ui.painter()
                 .rect_filled(cell, CornerRadius::same(theme.radii.r10), c.panel);
-        } else if selected {
-            ui.painter().rect_filled(
-                pill,
-                CornerRadius::same(theme.radii.r8),
-                theme.accent_tint(c.bg),
-            );
-        } else if hot {
-            ui.painter()
-                .rect_filled(pill, CornerRadius::same(theme.radii.r8), c.hover);
+            look.pill = None;
+            look.icon = c.text;
         }
+        let pill = paint_item(ui, theme, cell, item.label(), look);
         if usage {
             paint_ring(ui, theme, pill.center(), ring);
             response.clone().on_hover_text(usage_tooltip(ring));
@@ -248,17 +279,9 @@ pub fn show_rail(
             item.icon().paint(
                 ui,
                 Rect::from_center_size(pill.center(), vec2(side, side)),
-                ink,
+                look.icon,
             );
         }
-        ui.painter().galley(
-            pos2(
-                cell.center().x - galley.size().x / 2.0,
-                pill.bottom() + label_gap,
-            ),
-            galley,
-            label_ink,
-        );
         if response.clicked() {
             clicked = Some(item);
         }

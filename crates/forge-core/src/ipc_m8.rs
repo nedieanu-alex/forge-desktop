@@ -320,6 +320,8 @@ pub struct RuleId(pub i64);
 pub enum RuleScope {
     Session,
     Project,
+    FullSession,
+    FullProject,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

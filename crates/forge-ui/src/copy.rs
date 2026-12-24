@@ -15,9 +15,6 @@ pub const PROJECT_NONE: &str = "No project";
 pub const PROJECT_NONE_HINT: &str = "plain chats";
 pub const MENU_HEADER: &str = "Switch project";
 pub const MENU_OPEN_FOLDER: &str = "Open folder\u{2026}";
-pub const MENU_CLONE: &str = "Clone repository\u{2026}";
-pub const MENU_NEW_PROJECT: &str = "New project\u{2026}";
-pub const MENU_NEW_PROJECT_HINT: &str = "website \u{b7} app \u{b7} game";
 pub const MENU_LINK_SEO: &str = "Link an SEO site to this project\u{2026}";
 
 pub const EMPTY_CODE: &str = "Open a folder to start.";
@@ -64,9 +61,6 @@ pub const ALL: &[&str] = &[
     PROJECT_NONE_HINT,
     MENU_HEADER,
     MENU_OPEN_FOLDER,
-    MENU_CLONE,
-    MENU_NEW_PROJECT,
-    MENU_NEW_PROJECT_HINT,
     MENU_LINK_SEO,
     EMPTY_CODE,
     KNOWN_PROJECTS,

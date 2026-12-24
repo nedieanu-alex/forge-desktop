@@ -9,10 +9,16 @@ use egui::{
 };
 use forge_core::hydra::RoleId;
 use forge_core::ipc_m8::RuleId;
-use forge_core::settings::{AGENTS_APPEARANCE, MCP_AGENT_ADD, PC_CONTROL};
+use forge_core::settings::{
+    AGENTS_APPEARANCE, ASSISTANT_PERMISSIONS, ASSISTANT_STOP_AT, FULL_CONTROL, KEEP_AWAKE,
+    MCP_AGENT_ADD, PC_CONTROL,
+};
 use forge_core::surface::Class;
-use forge_core::surface::approval::{AUTO, EVERYTHING, RULE_CHANGED, rule_refusal};
+use forge_core::surface::approval::{
+    AUTO, EVERYTHING, FULL, FULL_EVERYWHERE, FULL_WORDS, RULE_CHANGED, rule_refusal,
+};
 use forge_core::surface::catalogue;
+use forge_core::surface::engine_permission::exact_command;
 use forge_core::surface::grants::{
     APPROVAL_RULE_ADD, APPROVAL_RULE_REMOVE, GRANT_LEADS_SET, GRANT_SET, LEAD_ROLE,
 };
@@ -27,9 +33,11 @@ use super::{Cx, Page};
 use crate::agent::port::decode_view;
 use crate::agent::{AgentPort, PortCommandId, PortOutcome};
 use crate::approvals::PEOPLE_ONLY;
+use crate::composer::allow::{FULL_NEVER, FULL_RISK, HIS_CHOICES, HIS_NOTE, HIS_TITLE, His};
 use crate::drive::mark::{AgentControl, scroll_bars};
 use crate::theme::{Theme, font_medium, font_regular, font_semibold};
 
+const STOP_DEFAULT: u8 = 80;
 const HOUR_MS: UnixMs = 3_600_000;
 const DAY_MS: UnixMs = 24 * HOUR_MS;
 const SHOWN_ACTIONS: usize = 6;
@@ -40,9 +48,22 @@ const EXPIRY: [(&str, &str, Option<u16>); 4] = [
     ("30", "30 days", Some(30)),
 ];
 const NO_RULES: &str = "No rules. External and destructive actions ask you each time.";
+const NO_RULES_FULL: &str = "No rules. Full control in all of Forge is on, so agents do not ask.";
+const REMOVE_CHARS: usize = 60;
 const GRID_HINT: &str = "Click a cell to cycle None → Read → Write. The first row is the project's own value; role rows override it for heads in that role.";
 const PC_SWITCH: &str = "Agents may work in one other program when I ask";
-const PC_ALLOWS: &str = "Every use asks you first and ends with the answer, after 15 minutes at most. The agent reads what that program shows, presses its buttons and fills in its fields. It never moves your mouse or uses your keyboard.";
+const PC_ALLOWS: &str = "Every use asks you first, unless the session has Full control, and ends with the answer, after 15 minutes at most. The agent reads what that program shows, presses its buttons and fills in its fields. It never moves your mouse or uses your keyboard.";
+const FULL_SWITCH: &str = "Full control in all of Forge";
+const FULL_ALLOWS: &str = "Every agent in every project works without asking: every command, pushes, installs, deletes and other folders. To give it to one session or one project only, use the button under the message box.";
+const HIS_CARD: &str = "Your assistant";
+const HIS_CARD_ABOUT: &str =
+    "The assistant works in the whole app. These choices are only for him and the chats he starts.";
+const STOP_AT: &str = "Stop at your usage limit when he works alone";
+const STOP_AT_ABOUT: &str = "He pauses when the 5-hour limit is used this far, and goes on after the reset. If the usage cannot be read, there is no limit.";
+const STOP_CHOICES: [(&str, &str); 4] =
+    [("60", "60%"), ("80", "80%"), ("95", "95%"), ("100", "Off")];
+const AWAKE: &str = "Keep the computer awake while agents work";
+const AWAKE_ABOUT: &str = "The screen may still turn off. Closing the lid, or putting the computer to sleep yourself, still stops the work.";
 const PC_NEVER: &str = "Never: passwords, browsers, terminals or Windows settings. A bar with Stop stays on screen while a program is in use.";
 const PC_WINDOWS_ONLY: &str = "Windows only for now";
 const DENIED_LINE: &str = " grant.set changes permissions; only people can do this";
@@ -82,6 +103,7 @@ struct Form {
     filter: String,
     picked: Option<String>,
     days: Option<u16>,
+    in_view: bool,
 }
 
 #[derive(Debug)]
@@ -113,7 +135,19 @@ enum Pending {
     Mode {
         was_tell: bool,
     },
+    Full {
+        was: bool,
+    },
     Pc {
+        was: bool,
+    },
+    His {
+        was: His,
+    },
+    StopAt {
+        was: u8,
+    },
+    Awake {
         was: bool,
     },
 }
@@ -135,7 +169,11 @@ enum Do {
     RemoveRule(RuleId),
     Appearance(bool),
     Mode(bool),
+    Full(bool),
     Pc(bool),
+    His(His),
+    StopAt(u8),
+    Awake(bool),
     Retry,
 }
 
@@ -152,7 +190,11 @@ pub struct State {
     text: String,
     appearance_off: bool,
     tell: bool,
+    full: bool,
     pc: bool,
+    his: His,
+    stop_at: Option<u8>,
+    awake: bool,
     pending: HashMap<PortCommandId, Pending>,
     columns: Vec<(ProjectId, String)>,
     rules: Vec<RuleItem>,
@@ -243,6 +285,7 @@ impl State {
             .grants
             .values()
             .flat_map(|view| view.rules.iter())
+            .filter(|row| row.id != FULL_EVERYWHERE)
             .map(|row| {
                 let spec = catalogue().action(&row.action).ok();
                 RuleItem {
@@ -250,7 +293,9 @@ impl State {
                         Some(spec) => spec.label.to_owned(),
                         None if row.action == EVERYTHING => "Allow all".to_owned(),
                         None if row.action == AUTO => "Auto".to_owned(),
-                        None => row.action.clone(),
+                        None if row.action == FULL => FULL_WORDS.to_owned(),
+                        None => exact_command(&row.action)
+                            .map_or_else(|| row.action.clone(), |line| format!("Only: {line}")),
                     },
                     class: spec.map(|spec| spec.class),
                     row: row.clone(),
@@ -350,6 +395,9 @@ impl State {
 
     fn rule_status(&self, now: UnixMs) -> String {
         let count = self.rules.len();
+        if count == 0 && self.full {
+            return "No rules needed · Full control is on, so nothing asks".to_owned();
+        }
         if count == 0 {
             return "No rules · everything external or destructive asks you".to_owned();
         }
@@ -542,6 +590,17 @@ impl State {
                         Pending::Mode { was_tell },
                     );
                 }
+                Do::Full(on) => {
+                    let was = self.full;
+                    self.full = on;
+                    self.act(
+                        port,
+                        cx,
+                        SETTINGS_SET,
+                        json!({"key": FULL_CONTROL, "flag": on, "layer": "app"}),
+                        Pending::Full { was },
+                    );
+                }
                 Do::Pc(on) => {
                     let was = self.pc;
                     self.pc = on;
@@ -551,6 +610,36 @@ impl State {
                         SETTINGS_SET,
                         json!({"key": PC_CONTROL, "flag": on, "layer": "app"}),
                         Pending::Pc { was },
+                    );
+                }
+                Do::His(his) => {
+                    let was = std::mem::replace(&mut self.his, his);
+                    self.act(
+                        port,
+                        cx,
+                        SETTINGS_SET,
+                        json!({"key": ASSISTANT_PERMISSIONS, "text": his.value(), "layer": "app"}),
+                        Pending::His { was },
+                    );
+                }
+                Do::StopAt(percent) => {
+                    let was = self.stop_at.replace(percent).unwrap_or(STOP_DEFAULT);
+                    self.act(
+                        port,
+                        cx,
+                        SETTINGS_SET,
+                        json!({"key": ASSISTANT_STOP_AT, "number": percent, "layer": "app"}),
+                        Pending::StopAt { was },
+                    );
+                }
+                Do::Awake(on) => {
+                    let was = std::mem::replace(&mut self.awake, on);
+                    self.act(
+                        port,
+                        cx,
+                        SETTINGS_SET,
+                        json!({"key": KEEP_AWAKE, "flag": on, "layer": "app"}),
+                        Pending::Awake { was },
                     );
                 }
                 Do::Retry => {
@@ -990,6 +1079,7 @@ fn rule_row(
 
 fn form_view(ui: &mut Ui, theme: &Theme, state: &State, form: &mut Form, todo: &mut Vec<Do>) {
     let c = theme.colors;
+    let top = ui.cursor().min;
     ui.add_space(theme.space.s8);
     let adding = state
         .pending
@@ -1113,6 +1203,11 @@ fn form_view(ui: &mut Ui, theme: &Theme, state: &State, form: &mut Form, todo: &
         }
     });
     ui.add_space(theme.space.s8);
+    if !form.in_view {
+        form.in_view = true;
+        let form = Rect::from_min_max(top, ui.cursor().min + vec2(1.0, 0.0));
+        ui.scroll_to_rect_animation(form, None, egui::style::ScrollAnimation::none());
+    }
 }
 
 fn rules_card(
@@ -1160,8 +1255,9 @@ fn rules_card(
             confirm_rule_removal(ui, theme, item, todo);
         }
         if state.rules.is_empty() {
+            let no_rules = if state.full { NO_RULES_FULL } else { NO_RULES };
             ui.add_space(theme.space.s10);
-            ui.vertical_centered(|ui| kit::muted(ui, theme, NO_RULES));
+            ui.vertical_centered(|ui| kit::muted(ui, theme, no_rules));
             ui.add_space(theme.space.s10);
             return;
         }
@@ -1170,6 +1266,14 @@ fn rules_card(
             rule_row(ui, theme, state, &state.rules[index], rect, now, todo);
         });
     });
+}
+
+fn short(what: &str) -> String {
+    let line = what.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(REMOVE_CHARS) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line,
+    }
 }
 
 fn confirm_rule_removal(ui: &mut Ui, theme: &Theme, item: &RuleItem, todo: &mut Vec<Do>) {
@@ -1182,7 +1286,7 @@ fn confirm_rule_removal(ui: &mut Ui, theme: &Theme, item: &RuleItem, todo: &mut 
         ui.label(
             RichText::new(format!(
                 "Remove the rule for {}? Agents will ask again.",
-                item.what
+                short(&item.what)
             ))
             .font(font_regular(theme.text.small))
             .color(c.text),
@@ -1296,7 +1400,9 @@ fn pc_card(ui: &mut Ui, theme: &Theme, on: bool, windows: bool, todo: &mut Vec<D
                     "Other programs on this PC",
                     match (off, on) {
                         (Some(reason), _) => reason,
-                        (None, true) => "On · every use asks you first",
+                        (None, true) => {
+                            "On · a use asks you first, unless the session has Full control"
+                        }
                         (None, false) => "Off · agents cannot see or use your other programs",
                     },
                 )
@@ -1321,6 +1427,92 @@ fn pc_card(ui: &mut Ui, theme: &Theme, on: bool, windows: bool, todo: &mut Vec<D
         );
         ui.add_space(theme.space.s8);
         kit::muted_sized(ui, theme, PC_NEVER, theme.text.micro);
+    });
+}
+
+fn full_card(ui: &mut Ui, theme: &Theme, on: bool, todo: &mut Vec<Do>) {
+    kit::card(ui, theme, None, 12, |ui| {
+        kit::row(
+            ui,
+            theme,
+            Switch::size(theme).x,
+            |ui| kit::title_desc(ui, theme, FULL_SWITCH, FULL_ALLOWS),
+            |ui| {
+                let response = Switch::new("permissions.full", FULL_SWITCH, on)
+                    .protected()
+                    .action(SETTINGS_SET)
+                    .show(ui, theme);
+                if response.on_hover_text(PEOPLE_ONLY).clicked() {
+                    todo.push(Do::Full(!on));
+                }
+            },
+        );
+        ui.add_space(theme.space.s8);
+        kit::muted_sized(ui, theme, FULL_NEVER, theme.text.micro);
+        kit::muted_sized(ui, theme, FULL_RISK, theme.text.micro);
+    });
+}
+
+fn his_card(ui: &mut Ui, theme: &Theme, state: &State, todo: &mut Vec<Do>) {
+    kit::card(ui, theme, None, 12, |ui| {
+        kit::title_desc(ui, theme, HIS_CARD, HIS_CARD_ABOUT);
+        ui.add_space(theme.space.s12);
+        let choices = HIS_CHOICES.map(|(his, title, _)| (his.value(), title));
+        let now = HIS_CHOICES.iter().position(|(his, ..)| *his == state.his);
+        ui.push_id("his", |ui| {
+            kit::muted_sized(ui, theme, HIS_TITLE, theme.text.dense);
+            ui.add_space(theme.space.s4);
+            let picked = Seg::new("permissions.his", &choices, now)
+                .action(SETTINGS_SET)
+                .protected()
+                .show(ui, theme);
+            if let Some(index) = picked
+                && let Some((his, ..)) = HIS_CHOICES.get(index)
+            {
+                todo.push(Do::His(*his));
+            }
+            ui.add_space(theme.space.s6);
+            if let Some((_, _, detail)) = now.and_then(|index| HIS_CHOICES.get(index)) {
+                kit::muted_sized(ui, theme, detail, theme.text.dense);
+            }
+            if state.his == His::Full {
+                kit::muted_sized(ui, theme, FULL_NEVER, theme.text.micro);
+                kit::muted_sized(ui, theme, FULL_RISK, theme.text.micro);
+            }
+            kit::muted_sized(ui, theme, HIS_NOTE, theme.text.micro);
+        });
+        ui.add_space(theme.space.s14);
+        kit::title_desc(ui, theme, STOP_AT, STOP_AT_ABOUT);
+        ui.add_space(theme.space.s6);
+        let percent = state.stop_at.unwrap_or(STOP_DEFAULT).to_string();
+        let now = STOP_CHOICES.iter().position(|(value, _)| *value == percent);
+        let picked = Seg::new("permissions.stop_at", &STOP_CHOICES, now)
+            .action(SETTINGS_SET)
+            .protected()
+            .show(ui, theme);
+        if let Some(index) = picked
+            && let Some(percent) = STOP_CHOICES
+                .get(index)
+                .and_then(|(value, _)| value.parse().ok())
+        {
+            todo.push(Do::StopAt(percent));
+        }
+        ui.add_space(theme.space.s14);
+        kit::row(
+            ui,
+            theme,
+            Switch::size(theme).x,
+            |ui| kit::title_desc(ui, theme, AWAKE, AWAKE_ABOUT),
+            |ui| {
+                let response = Switch::new("permissions.awake", AWAKE, state.awake)
+                    .protected()
+                    .action(SETTINGS_SET)
+                    .show(ui, theme);
+                if response.on_hover_text(PEOPLE_ONLY).clicked() {
+                    todo.push(Do::Awake(!state.awake));
+                }
+            },
+        );
     });
 }
 
@@ -1466,6 +1658,8 @@ pub fn show(ui: &mut Ui, state: &mut State, port: &mut dyn AgentPort, cx: &mut C
         ui.vertical(|ui| {
             ui.set_width(left);
             ui.spacing_mut().item_spacing.y = theme.space.s14;
+            full_card(ui, &theme, state.full, &mut todo);
+            his_card(ui, &theme, state, &mut todo);
             reach_card(ui, &theme, state, &mut todo);
             rules_card(ui, &theme, state, &mut form, &mut todo);
             asks_card(ui, &theme, state, &mut todo);
@@ -1531,6 +1725,12 @@ pub fn apply(state: &mut State, id: PortCommandId, result: &Result<PortOutcome, 
                         (AGENTS_APPEARANCE, Value::Bool(on)) => state.appearance_off = !on,
                         (MCP_AGENT_ADD, Value::String(mode)) => state.tell = mode == "tell",
                         (PC_CONTROL, Value::Bool(on)) => state.pc = *on,
+                        (FULL_CONTROL, Value::Bool(on)) => state.full = *on,
+                        (ASSISTANT_PERMISSIONS, Value::String(his)) => state.his = His::of(his),
+                        (ASSISTANT_STOP_AT, Value::Number(percent)) => {
+                            state.stop_at = percent.as_u64().and_then(|at| u8::try_from(at).ok());
+                        }
+                        (KEEP_AWAKE, Value::Bool(on)) => state.awake = *on,
                         _ => {}
                     }
                 }
@@ -1605,6 +1805,18 @@ pub fn apply(state: &mut State, id: PortCommandId, result: &Result<PortOutcome, 
                 state.error = Some(message.clone());
             }
         },
+        (Pending::Full { was }, result) => match result {
+            Ok(_) => {
+                state.last = Some(format!(
+                    "You · Full control in all of Forge {} · just now",
+                    if state.full { "on" } else { "off" }
+                ));
+            }
+            Err(message) => {
+                state.full = was;
+                state.error = Some(message.clone());
+            }
+        },
         (Pending::Pc { was }, result) => match result {
             Ok(_) => {
                 state.last = Some(format!(
@@ -1617,6 +1829,29 @@ pub fn apply(state: &mut State, id: PortCommandId, result: &Result<PortOutcome, 
                 state.error = Some(message.clone());
             }
         },
+        (Pending::His { was }, result) => match result {
+            Ok(_) => {
+                state.last = Some(format!(
+                    "You \u{b7} your assistant: {} \u{b7} just now",
+                    HIS_CHOICES
+                        .iter()
+                        .find(|(his, ..)| *his == state.his)
+                        .map_or("", |(_, title, _)| *title)
+                ));
+            }
+            Err(message) => {
+                state.his = was;
+                state.error = Some(message.clone());
+            }
+        },
+        (Pending::StopAt { was }, Err(message)) => {
+            state.stop_at = Some(was);
+            state.error = Some(message.clone());
+        }
+        (Pending::Awake { was }, Err(message)) => {
+            state.awake = was;
+            state.error = Some(message.clone());
+        }
         (Pending::Mode { was_tell }, result) => match result {
             Ok(_) => {
                 state.last = Some(format!(
@@ -1653,7 +1888,17 @@ pub fn event(state: &mut State, event: &Event) {
         .payload
         .get("key")
         .and_then(Value::as_str)
-        .is_some_and(|key| key.starts_with("workspace.grant") || key == PC_CONTROL);
+        .is_some_and(|key| {
+            key.starts_with("workspace.grant")
+                || [
+                    PC_CONTROL,
+                    FULL_CONTROL,
+                    ASSISTANT_PERMISSIONS,
+                    ASSISTANT_STOP_AT,
+                    KEEP_AWAKE,
+                ]
+                .contains(&key)
+        });
     if grant_key {
         state.asked = false;
     }

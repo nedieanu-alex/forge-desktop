@@ -22,9 +22,11 @@ pub struct Colors {
     pub border: Color32,
     pub border_strong: Color32,
     pub border_focus: Color32,
+    pub edge: Color32,
     pub text: Color32,
     pub text_2: Color32,
     pub text_muted: Color32,
+    pub unsaid: Color32,
     pub ok: Color32,
     pub warn: Color32,
     pub error: Color32,
@@ -237,6 +239,10 @@ pub struct Sizes {
     pub graph_row: f32,
     pub graph_lane: f32,
     pub graph_dot: f32,
+    pub talk_ball: f32,
+    pub talk_bar: f32,
+    pub talk_pill: f32,
+    pub talk_menu: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -247,6 +253,8 @@ pub struct TextSizes {
     pub meta: f32,
     pub session_title: f32,
     pub page_title: f32,
+    pub heading: f32,
+    pub title: f32,
     pub mono: f32,
     pub micro: f32,
     pub line: f32,
@@ -432,9 +440,11 @@ impl Theme {
                 border: hex(0x2F2D29),
                 border_strong: hex(0x2F2D29),
                 border_focus: hex(0xFF6A2B),
+                edge: hex(0x45413B),
                 text: hex(0xF3F0EA),
                 text_2: hex(0xCFCAC2),
                 text_muted: hex(0xA39D94),
+                unsaid: hex(0x857F76),
                 ok: hex(0x5FD38A),
                 warn: hex(0xF5B942),
                 error: hex(0xF47C6E),
@@ -614,6 +624,10 @@ impl Theme {
                 graph_row: 32.0,
                 graph_lane: 16.0,
                 graph_dot: 4.0,
+                talk_ball: 97.0,
+                talk_bar: 58.0,
+                talk_pill: 44.0,
+                talk_menu: 340.0,
             },
             text: TextSizes {
                 base: 14.0,
@@ -622,6 +636,8 @@ impl Theme {
                 meta: 11.5,
                 session_title: 15.0,
                 page_title: 22.0,
+                heading: 20.0,
+                title: 24.0,
                 mono: 12.5,
                 micro: 11.0,
                 line: 1.45,
@@ -651,9 +667,11 @@ impl Theme {
                 border: hex(0xE2DDD4),
                 border_strong: hex(0xE2DDD4),
                 border_focus: hex(0xFF6A2B),
+                edge: hex(0xCFC8BC),
                 text: hex(0x1D1B18),
                 text_2: hex(0x45413B),
                 text_muted: hex(0x6B655D),
+                unsaid: hex(0x78726A),
                 ok: hex(0x1E8E4E),
                 warn: hex(0xA45F08),
                 error: hex(0xC93A2B),
@@ -742,6 +760,14 @@ impl Theme {
         }
     }
 
+    pub fn title_row(&self) -> f32 {
+        self.sizes.button - self.space.s2
+    }
+
+    pub fn title_line(&self) -> f32 {
+        self.space.s10 + self.title_row() / 2.0
+    }
+
     pub fn with_density(mut self, density: Density) -> Self {
         let factor = match density {
             Density::Comfortable => return self,
@@ -791,6 +817,8 @@ impl Theme {
             &mut t.meta,
             &mut t.session_title,
             &mut t.page_title,
+            &mut t.heading,
+            &mut t.title,
             &mut t.mono,
             &mut t.micro,
             &mut t.chip,

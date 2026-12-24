@@ -69,7 +69,9 @@ pub fn request_target(req: &Request) -> Target {
         Request::UpdateSession { session, .. }
         | Request::DeleteSession { session }
         | Request::Rewind { session, .. } => Target::Session(*session),
-        Request::StartTurn(start) => Target::Session(start.session),
+        Request::StartTurn(start) | Request::StartSpokenTurn(start) => {
+            Target::Session(start.session)
+        }
         Request::Repo(repo) => Target::Project(repo_project(repo)),
         Request::Index { call, .. } => index_target(call),
         Request::Heads { lead, call, .. } => head_target(*lead, call),
@@ -152,7 +154,11 @@ pub fn request_target(req: &Request) -> Target {
         Request::Seo { call } => seo_target(call),
         Request::Workflow { call } => workflow_target(call),
         Request::Remote { .. } => Target::None,
-        Request::Health { .. } | Request::Pc { .. } => Target::None,
+        Request::Health { .. }
+        | Request::Pc { .. }
+        | Request::VoicePack { .. }
+        | Request::VoiceState
+        | Request::Talking { .. } => Target::None,
         Request::View { call } => match call {
             ViewCall::FocusHead { lead, .. } => Target::Session(*lead),
             ViewCall::Panel(PanelCall::Chat { session }) => Target::Session(*session),
@@ -476,8 +482,12 @@ fn session_call_target(call: &SessionCall) -> Target {
         | SessionCall::QuestionSkip { session, .. }
         | SessionCall::Retry { session } => Target::Session(*session),
         SessionCall::Handoff(spec) => Target::Session(spec.from),
-        SessionCall::Assistant { project } | SessionCall::AssistantOpen { project } => {
-            Target::Project(*project)
-        }
+        SessionCall::Assistant { .. }
+        | SessionCall::AssistantOpen { .. }
+        | SessionCall::AssistantNotes
+        | SessionCall::AssistantSaveNotes { .. }
+        | SessionCall::AssistantAlone { .. }
+        | SessionCall::AssistantReportSeen { .. }
+        | SessionCall::StopAll => Target::None,
     }
 }

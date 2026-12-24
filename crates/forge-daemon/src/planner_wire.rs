@@ -398,7 +398,7 @@ async fn announce(shared: &Shared, session: SessionId) -> Result<Option<CardRow>
 }
 
 async fn readable(shared: &Shared, actor: Option<SessionId>) -> Result<Vec<ProjectId>, IpcError> {
-    let projects = blocking(&shared.store, |s| s.projects())
+    let projects = blocking(&shared.store, crate::assistant_wire::listed)
         .await
         .map_err(|err| store_error(&err))?;
     let ids = projects.into_iter().map(|project| project.id);

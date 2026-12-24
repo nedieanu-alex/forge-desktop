@@ -17,6 +17,30 @@ fn placed_id(kind: &str) -> Id {
     Id::NULL.with(("forge.composer.placed", kind))
 }
 
+fn covered_id() -> Id {
+    Id::NULL.with("forge.composer.covered")
+}
+
+pub fn cover(ctx: &Context, block: Rect) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|data| {
+        let (at, blocks) = data.get_temp_mut_or_default::<(u64, Vec<Rect>)>(covered_id());
+        if *at != pass {
+            *at = pass;
+            blocks.clear();
+        }
+        blocks.push(block);
+    });
+}
+
+pub fn covered(ctx: &Context) -> Vec<Rect> {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|data| data.get_temp::<(u64, Vec<Rect>)>(covered_id()))
+        .filter(|(at, _)| *at == pass)
+        .map(|(_, blocks)| blocks)
+        .unwrap_or_default()
+}
+
 pub const BASE_ESTIMATE: f32 = 144.4;
 
 pub fn side_pad(theme: &Theme) -> f32 {
@@ -53,6 +77,7 @@ pub fn settle(
     top: f32,
     reserved: Reserve,
 ) {
+    cover(ctx, drawn.min_rect());
     let used = (drawn.min_rect().bottom() - top).max(0.0) + bottom_pad(theme);
     if (used - reserved.height).abs() > 0.5 {
         ctx.data_mut(|data| {

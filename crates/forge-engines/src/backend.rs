@@ -255,6 +255,7 @@ pub struct TurnRequest {
     /// What the turn may do. Defaults to `ReadOnly`.
     pub mode: TurnMode,
     pub ask_first: bool,
+    pub full_control: Option<PathBuf>,
     /// Effort override; ignored for engines without an effort flag.
     pub effort: Option<Effort>,
     pub timeouts: TimeoutPolicy,
@@ -262,6 +263,8 @@ pub struct TurnRequest {
     /// tools; other supported turns carry the read-only index tool.
     pub mcp: Option<McpAttach>,
     pub acp: Option<AcpTurn>,
+    pub claude_settings: Option<PathBuf>,
+    pub notes_only: bool,
     /// Absolute paths of image files attached to the prompt. Only engines with
     /// `forge_core::attach::image_support` other than `None` receive them.
     pub images: Vec<std::path::PathBuf>,

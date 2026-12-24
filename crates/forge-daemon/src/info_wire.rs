@@ -512,6 +512,12 @@ async fn install_remove(shared: &Shared, tool: String) -> Result<Reply, IpcError
         Ok(None) => return Ok(not_installed(&tool)),
         Err(err) => return Ok(failed("reading the install map", err)),
     };
+    if tool == crate::voice_wire::PACK_NAME {
+        return Ok(match crate::voice_wire::remove(shared).await {
+            Ok(_) => answer(InfoReply::InstallRemoved { tool })?,
+            Err(err) => failed("removing the voice files", err.message),
+        });
+    }
     let data = shared.data.clone();
     let name = tool.clone();
     let done =
@@ -525,6 +531,12 @@ async fn install_remove(shared: &Shared, tool: String) -> Result<Reply, IpcError
 }
 
 async fn install_move(shared: &Shared, tool: String, to: String) -> Result<Reply, IpcError> {
+    if tool == crate::voice_wire::PACK_NAME {
+        return Ok(refused(CallRefusal::Invalid {
+            field: "tool".to_owned(),
+            why: "the voice files are not moved; remove them on the voice screen and download them to the new folder".to_owned(),
+        }));
+    }
     let target = PathBuf::from(&to);
     if !target.is_absolute() {
         return Ok(refused(CallRefusal::Invalid {

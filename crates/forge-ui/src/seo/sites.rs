@@ -12,9 +12,9 @@ use super::{
 };
 use crate::artifacts::left::ellipsis;
 use crate::drive::mark::{AgentControl, agent_list, scroll_bars};
-use crate::icons;
 use crate::settings::kit::{Btn, Interaction, group_font, interaction, section_font, state_fill};
 use crate::theme::{Theme, font_medium, font_regular, font_semibold};
+use crate::{copy, icons, rail};
 
 pub const ROW_HEIGHT: f32 = 46.0;
 pub const GROUP_HEIGHT: f32 = 24.0;
@@ -124,127 +124,76 @@ enum Glyph {
     Settings,
 }
 
-fn activity_item(
-    ui: &mut Ui,
-    theme: &Theme,
-    id: &str,
-    label: &str,
-    glyph: Glyph,
-    on: bool,
-    off: Option<&str>,
-) -> bool {
-    let c = theme.colors;
-    let side = theme.sizes.icon_button;
-    let (rect, response) = ui.allocate_exact_size(
-        vec2(side, side),
-        if off.is_none() {
-            Sense::click()
-        } else {
-            Sense::hover()
-        },
-    );
-    let state = off.is_none().then(|| interaction(&response));
-    let round = CornerRadius::same(theme.radii.r8);
-    if on {
-        ui.painter()
-            .rect_filled(rect, round, theme.accent_tint(c.panel));
-    } else {
-        ui.painter()
-            .rect_filled(rect, round, state_fill(theme, state, Color32::TRANSPARENT));
-    }
-    let ink = if off.is_some() {
-        c.text_disabled
-    } else if on {
-        c.accent_ink
-    } else if state == Some(Interaction::Hovered) {
-        c.text
-    } else {
-        c.text_muted
+fn activity_item(ui: &mut Ui, theme: &Theme, cell: Rect, glyph: Glyph, on: bool) -> bool {
+    let (id, name, label) = match &glyph {
+        Glyph::View(view) => (
+            format!("seo.nav.{}", view.slug()),
+            view.title(),
+            view.title(),
+        ),
+        Glyph::Automations => (
+            "seo.nav.automations".to_owned(),
+            super::AUTOMATIONS_HEAD,
+            copy::APP_AUTOMATIONS,
+        ),
+        Glyph::Settings => ("seo.nav.settings".to_owned(), "Settings", "Settings"),
     };
+    let response = ui.interact(cell, ui.scope_id().with(&id), Sense::click());
+    let look = rail::Look::of(theme, on, response.hovered(), theme.colors.panel);
+    let pill = rail::paint_item(ui, theme, cell, label, look);
     let side = theme.sizes.rail_icon;
-    let icon = Rect::from_center_size(rect.center(), vec2(side, side));
+    let icon = Rect::from_center_size(pill.center(), vec2(side, side));
     match glyph {
-        Glyph::View(view) => paint_glyph(ui, view, icon, ink),
-        Glyph::Automations => icons::AUTOMATIONS.paint(ui, icon, ink),
-        Glyph::Settings => icons::SETTINGS.paint(ui, icon, ink),
+        Glyph::View(view) => paint_glyph(ui, view, icon, look.icon),
+        Glyph::Automations => icons::AUTOMATIONS.paint(ui, icon, look.icon),
+        Glyph::Settings => icons::SETTINGS.paint(ui, icon, look.icon),
     }
-    let mut control = AgentControl::button(id, label).selected(on);
-    if let Some(reason) = off {
-        control = control.disabled(reason);
-    }
-    control.attach(ui, &response);
-    if off.is_none() && response.hovered() {
+    AgentControl::button(id, name)
+        .selected(on)
+        .attach(ui, &response);
+    if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    response.clone().on_hover_text(match off {
-        Some(reason) => format!("{label} \u{b7} {reason}"),
-        None => label.to_owned(),
-    });
-    off.is_none() && response.clicked()
+    if name != label {
+        response.clone().on_hover_text(name);
+    }
+    response.clicked()
 }
 
 pub fn activity(ui: &mut Ui, state: &SeoState, theme: &Theme) -> Vec<Do> {
     let mut todo = Vec::new();
-    ui.add_space(theme.space.s8);
-    ui.spacing_mut().item_spacing = vec2(0.0, theme.space.s4 - 1.0);
-    let pad = (theme.sizes.activity_bar - theme.sizes.icon_button) / 2.0;
-    ui.horizontal_top(|ui| {
-        ui.add_space(pad);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = theme.space.s4 - 1.0;
-            for view in [View::Overview, View::Keywords, View::Pages, View::Audit] {
-                let id = format!("seo.nav.{}", view.slug());
-                if activity_item(
-                    ui,
-                    theme,
-                    &id,
-                    view.title(),
-                    Glyph::View(view),
-                    state.screen == view,
-                    None,
-                ) {
-                    todo.push(Do::SetView(view));
-                }
-            }
-            if activity_item(
-                ui,
-                theme,
-                "seo.nav.automations",
-                super::AUTOMATIONS_HEAD,
-                Glyph::Automations,
-                false,
-                None,
-            ) {
-                todo.push(Do::OpenAutomations);
-            }
-            if activity_item(
-                ui,
-                theme,
-                "seo.nav.reports",
-                View::Reports.title(),
-                Glyph::View(View::Reports),
-                state.screen == View::Reports,
-                None,
-            ) {
-                todo.push(Do::SetView(View::Reports));
-            }
-        });
-    });
-    let bottom = ui.max_rect().bottom() - theme.space.s8 - theme.sizes.icon_button;
-    let at = Rect::from_min_size(
-        pos2(ui.max_rect().left() + pad, bottom),
-        vec2(theme.sizes.icon_button, theme.sizes.icon_button),
-    );
-    let mut settings = ui.new_child(UiBuilder::new().max_rect(at));
-    if activity_item(
-        &mut settings,
-        theme,
-        "seo.nav.settings",
-        "Settings",
-        Glyph::Settings,
-        false,
-        None,
-    ) {
+    let area = ui.max_rect();
+    let (width, height) = (theme.sizes.activity_bar, theme.sizes.rail_item);
+    let left = area.center().x - width / 2.0;
+    let cell = |top: f32| Rect::from_min_size(pos2(left, top), vec2(width, height));
+    let mut top = area.top();
+    let mut next = || {
+        let rect = cell(top);
+        top += height + theme.space.s2;
+        rect
+    };
+    let view_item = |ui: &mut Ui, rect: Rect, view: View| {
+        activity_item(ui, theme, rect, Glyph::View(view), state.screen == view)
+    };
+    for view in [
+        View::Overview,
+        View::Deep,
+        View::Keywords,
+        View::Pages,
+        View::Audit,
+    ] {
+        if view_item(ui, next(), view) {
+            todo.push(Do::SetView(view));
+        }
+    }
+    if activity_item(ui, theme, next(), Glyph::Automations, false) {
+        todo.push(Do::OpenAutomations);
+    }
+    if view_item(ui, next(), View::Reports) {
+        todo.push(Do::SetView(View::Reports));
+    }
+    let bottom = cell(area.bottom() - height);
+    if activity_item(ui, theme, bottom, Glyph::Settings, false) {
         todo.push(Do::OpenSettings);
     }
     todo

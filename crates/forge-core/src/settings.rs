@@ -88,6 +88,7 @@ pub const AGENTS_APPEARANCE: &str = "agents.appearance";
 pub const MCP_AGENT_ADD: &str = "mcp.agent_add";
 pub const WORKSPACE_GRANT_LEADS: &str = "workspace.grant.leads";
 pub const PC_CONTROL: &str = "pc.control";
+pub const FULL_CONTROL: &str = "agents.full_control";
 pub const WORKSPACE_GRANT_ROLES: &str = "workspace.grant.roles";
 pub const PATHS_WORK_DIR: &str = "paths.work_dir";
 pub const TOOLS_DIR: &str = "tools.dir";
@@ -105,6 +106,20 @@ pub const NOTIFY_NEEDS_YOU: &str = "notify.needs_you";
 pub const ASSISTANT_VOICE: &str = "assistant.voice";
 pub const ASSISTANT_VOICE_NAME: &str = "assistant.voice_name";
 pub const ASSISTANT_VOICE_RATE: &str = "assistant.voice_rate";
+pub const ASSISTANT_NAME: &str = "assistant.name";
+pub const ASSISTANT_LISTEN: &str = "assistant.listen";
+pub const ASSISTANT_MICROPHONE: &str = "assistant.microphone";
+pub const ASSISTANT_SAY_DONE: &str = "assistant.say_done";
+pub const ASSISTANT_CATCH_UP: &str = "assistant.catch_up";
+pub const ASSISTANT_IDLE_OFF: &str = "assistant.idle_off";
+pub const ASSISTANT_PERMISSIONS: &str = "assistant.permissions";
+pub const ASSISTANT_STOP_AT: &str = "assistant.stop_at";
+pub const KEEP_AWAKE: &str = "app.keep_awake";
+pub const ASSISTANT_ASKS: &str = "ask";
+pub const ASSISTANT_CAREFUL: &str = "careful";
+pub const ASSISTANT_FULL: &str = "full";
+pub const ASSISTANT_NAME_MAX: u32 = 24;
+pub const ASSISTANT_NAME_DEFAULT: &str = "Forge";
 pub const EVIDENCE_TOOL_NODE: &str = "evidence.tool.node";
 pub const EVIDENCE_TOOL_GHIDRA: &str = "evidence.tool.ghidra";
 pub const EVIDENCE_TOOL_JDK: &str = "evidence.tool.jdk";
@@ -125,6 +140,8 @@ pub const PAIR_CHOICES: &[&str] = &["none", "opus-codex", "opus-sonnet", "opus-o
 pub const GRANT_CHOICES: &[&str] = &["none", "read", "write"];
 pub const BUILTIN_THEMES: &[&str] = &["Forge Dark", "Forge Light"];
 pub const BUILTIN_ICON_THEMES: &[&str] = &["none"];
+pub const ASSISTANT_PERMISSION_CHOICES: &[&str] =
+    &[ASSISTANT_ASKS, ASSISTANT_CAREFUL, ASSISTANT_FULL];
 pub const DENSITY_CHOICES: &[&str] = &["compact", "comfortable"];
 pub const OPEN_IN_CHOICES: &[&str] = &["agentic", "ide", "last"];
 pub const LOG_LEVEL_CHOICES: &[&str] = &["normal", "detailed"];
@@ -154,7 +171,7 @@ pub fn role_grant(line: &str) -> Option<(&str, GrantValue)> {
     Some((role, value))
 }
 
-pub static SETTINGS: [SettingSpec; 45] = [
+pub static SETTINGS: [SettingSpec; 55] = [
     SettingSpec {
         key: DEV_COMMAND,
         help: "the command that starts this project's dev server",
@@ -504,7 +521,7 @@ pub static SETTINGS: [SettingSpec; 45] = [
     ),
     app_spec(
         ASSISTANT_VOICE_NAME,
-        "the id of the installed voice that reads the assistant's answers; unset picks one",
+        "the voice that reads the assistant's answers: human:<id> is a downloaded voice, any other id is one of the computer's; unset picks one",
         SettingKind::Text { max_len: 260 },
         SettingDefault::Unset,
         false,
@@ -516,9 +533,77 @@ pub static SETTINGS: [SettingSpec; 45] = [
         SettingDefault::Number(100),
         false,
     ),
+    app_spec(
+        ASSISTANT_NAME,
+        "what the assistant is called: one line of plain text, up to 24 characters",
+        SettingKind::Text {
+            max_len: ASSISTANT_NAME_MAX,
+        },
+        SettingDefault::Text(ASSISTANT_NAME_DEFAULT),
+        true,
+    ),
+    security_spec(
+        ASSISTANT_LISTEN,
+        "the microphone opens when a conversation with the assistant starts",
+        SettingKind::Flag,
+        SettingDefault::Flag(true),
+    ),
+    security_spec(
+        ASSISTANT_MICROPHONE,
+        "the id of the microphone a conversation uses; unset is the computer's choice",
+        SettingKind::Text { max_len: 260 },
+        SettingDefault::Unset,
+    ),
+    app_spec(
+        ASSISTANT_SAY_DONE,
+        "the assistant says when work is done, also while muted",
+        SettingKind::Flag,
+        SettingDefault::Flag(true),
+        false,
+    ),
+    app_spec(
+        ASSISTANT_CATCH_UP,
+        "the assistant catches you up when you come back",
+        SettingKind::Flag,
+        SettingDefault::Flag(true),
+        false,
+    ),
+    app_spec(
+        ASSISTANT_IDLE_OFF,
+        "the microphone turns off after 5 minutes without a word",
+        SettingKind::Flag,
+        SettingDefault::Flag(true),
+        false,
+    ),
+    app_spec(
+        ASSISTANT_STOP_AT,
+        "while the assistant works alone, no new turn starts once this share of the 5-hour limit is used, in percent",
+        SettingKind::Number { min: 10, max: 100 },
+        SettingDefault::Number(80),
+        false,
+    ),
+    app_spec(
+        KEEP_AWAKE,
+        "keep this computer awake while an agent works",
+        SettingKind::Flag,
+        SettingDefault::Flag(true),
+        false,
+    ),
+    security_spec(
+        ASSISTANT_PERMISSIONS,
+        "what the assistant and the chats it starts do without asking: ask (asks like any chat), careful (asks only before sending out, deleting for good, installing or using another program), full (never asks)",
+        SettingKind::Choice(ASSISTANT_PERMISSION_CHOICES),
+        SettingDefault::Choice(ASSISTANT_CAREFUL),
+    ),
     security_spec(
         PC_CONTROL,
         "your chats may ask to read and press in one open Windows app at a time",
+        SettingKind::Flag,
+        SettingDefault::Flag(false),
+    ),
+    security_spec(
+        FULL_CONTROL,
+        "every agent in every project works without asking; secrets, remote access and permissions stay with people",
         SettingKind::Flag,
         SettingDefault::Flag(false),
     ),
@@ -634,6 +719,11 @@ pub fn check_value(spec: &SettingSpec, value: &serde_json::Value) -> Result<(), 
                 })
         }),
     };
+    let ok = ok
+        && (spec.key != ASSISTANT_NAME
+            || value
+                .as_str()
+                .is_some_and(|t| t.trim() == t && !t.contains(['\u{2028}', '\u{2029}'])));
     if ok { Ok(()) } else { Err(expected(spec)) }
 }
 

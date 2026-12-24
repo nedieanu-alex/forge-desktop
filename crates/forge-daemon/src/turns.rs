@@ -465,6 +465,7 @@ enum RunningState {
         project: ProjectId,
         counts_project: bool,
         rewind_claim: bool,
+        stop: bool,
     },
     Running {
         project: ProjectId,
@@ -517,6 +518,7 @@ impl TurnsState {
             &state,
             RunningState::Claimed {
                 rewind_claim: true,
+                stop: false,
                 ..
             }
         );
@@ -532,6 +534,7 @@ pub struct LeadMcp {
     pub exe: PathBuf,
     pub data_dir: PathBuf,
     pub max_wait_s: u32,
+    pub claude_home: Option<PathBuf>,
 }
 
 pub const MAX_WAIT_S: u32 = 240;
@@ -545,6 +548,13 @@ fn wait_cap(engine: EngineKind, configured: u32, idle_timeout_s: Option<u32>) ->
     idle_timeout_s.map_or(cap, |idle| cap.min(idle / 2).max(1))
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct Placing {
+    is_head: bool,
+    follow_up: u8,
+    spoken: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Told {
     engine: EngineKind,
@@ -552,6 +562,7 @@ struct Told {
     lead: Option<String>,
     standing: Option<String>,
     assistant: bool,
+    name: Option<String>,
     context: Option<u64>,
     turns: u32,
 }
@@ -988,6 +999,7 @@ impl TurnService {
                     project: row.session.project,
                     counts_project: false,
                     rewind_claim: false,
+                    stop: false,
                 },
             );
         }
@@ -1048,7 +1060,24 @@ impl TurnService {
     pub async fn start_turn(&self, start: StartTurn) -> Result<TurnId, TurnError> {
         let row = self.session_row(start.session).await?;
         let project_root = self.project_root(row.session.project).await?;
-        self.start_turn_placed(start, project_root.clone(), project_root, None, false, 0)
+        self.start_turn_placed(
+            start,
+            project_root.clone(),
+            project_root,
+            None,
+            Placing::default(),
+        )
+        .await
+    }
+
+    pub(crate) async fn start_spoken_turn(&self, start: StartTurn) -> Result<TurnId, TurnError> {
+        let row = self.session_row(start.session).await?;
+        let root = self.project_root(row.session.project).await?;
+        let placing = Placing {
+            spoken: true,
+            ..Placing::default()
+        };
+        self.start_turn_placed(start, root.clone(), root, None, placing)
             .await
     }
 
@@ -1061,7 +1090,11 @@ impl TurnService {
         cwd: PathBuf,
         fence_slug: Option<&HeadSlug>,
     ) -> Result<TurnId, TurnError> {
-        self.start_turn_placed(start, project_root, cwd, fence_slug, true, 0)
+        let placing = Placing {
+            is_head: true,
+            ..Placing::default()
+        };
+        self.start_turn_placed(start, project_root, cwd, fence_slug, placing)
             .await
     }
 
@@ -1071,11 +1104,29 @@ impl TurnService {
         project_root: PathBuf,
         cwd: PathBuf,
         fence_slug: Option<&HeadSlug>,
-        is_head: bool,
-        follow_up: u8,
+        placing: Placing,
     ) -> Result<TurnId, TurnError> {
+        let Placing {
+            is_head,
+            follow_up,
+            spoken,
+        } = placing;
         let row = self.session_row(start.session).await?;
-        let images = validate_attachments(&project_root, &start.attachments)?;
+        let session = start.session;
+        let mut roots = vec![project_root.clone()];
+        if !start.attachments.is_empty() {
+            roots.extend(
+                blocking(&self.inner.store, move |s| {
+                    if !crate::assistant_wire::in_home(s, session)? {
+                        return Ok(Vec::new());
+                    }
+                    let listed = crate::assistant_wire::listed(s)?;
+                    Ok(listed.into_iter().map(|project| project.root).collect())
+                })
+                .await?,
+            );
+        }
+        let images = validate_attachments(&roots, &start.attachments)?;
         let pair = crate::pairs_wire::pair(&self.inner.store, row.settings.pair.as_ref()).await;
         let mut start = start;
         if let Some(pair) = &pair {
@@ -1133,6 +1184,9 @@ impl TurnService {
             row.settings.ask_model.clone(),
         );
         let mut prompt = start.prompt.clone();
+        if spoken {
+            prompt = format!("{}\n\n{prompt}", forge_core::surface::assistant::SPOKEN);
+        }
         if !policy.prompt_prefix.is_empty() {
             prompt = format!("{}\n\n{prompt}", policy.prompt_prefix);
         }
@@ -1224,6 +1278,7 @@ impl TurnService {
                     project: row.session.project,
                     counts_project: true,
                     rewind_claim: false,
+                    stop: false,
                 },
             );
             if in_checkout {
@@ -1302,6 +1357,7 @@ impl TurnService {
             lead: before.as_ref().and_then(|told| told.lead.clone()),
             standing: before.as_ref().and_then(|told| told.standing.clone()),
             assistant: before.as_ref().is_some_and(|told| told.assistant),
+            name: before.as_ref().and_then(|told| told.name.clone()),
             context: used,
             turns: before.as_ref().map_or(0, |told| told.turns) + 1,
         };
@@ -1370,6 +1426,7 @@ impl TurnService {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
             .filter(|_| engine_mcp != McpMode::Unsupported || pair_lead_build);
+        let data_folder = lead_mcp.as_ref().map(|config| config.data_dir.clone());
         let lead_cap = lead_mcp
             .is_some()
             .then(|| self.inner.caps.mint(start.session, scope));
@@ -1381,6 +1438,28 @@ impl TurnService {
             is_head,
         )
         .await;
+        let session = start.session;
+        let lean = is_head
+            && start.engine == EngineKind::Claude
+            && blocking(&self.inner.store, move |s| s.head_by_session(session))
+                .await
+                .is_ok_and(|head| head.is_some());
+        let claude_settings = match lead_mcp
+            .as_ref()
+            .filter(|_| lean)
+            .and_then(|config| Some((config.data_dir.clone(), config.claude_home.clone()?)))
+        {
+            Some((data, home)) => {
+                crate::head_start::settings_file(
+                    data,
+                    start.session,
+                    home,
+                    vec![project_root.clone(), cwd.clone()],
+                )
+                .await
+            }
+            None => None,
+        };
         let mcp = lead_cap
             .clone()
             .zip(lead_mcp)
@@ -1407,7 +1486,7 @@ impl TurnService {
         let news = if mcp.is_some() {
             let session = start.session;
             blocking(&self.inner.store, move |s| {
-                crate::assistant_wire::news(s, project_id, session)
+                crate::assistant_wire::news(s, session)
             })
             .await
             .unwrap_or_else(|err| {
@@ -1421,11 +1500,33 @@ impl TurnService {
             Some(line) => format!("{line}\n\n{prompt}"),
             None => prompt,
         };
-        let prompt = if news.is_some() && !told.assistant {
-            told.assistant = true;
-            format!("{}\n\n{prompt}", forge_core::surface::assistant::NOTE)
-        } else {
-            prompt
+        let facts_now = match news {
+            Some(_) => blocking(&self.inner.store, crate::assistant_wire::facts)
+                .await
+                .map_err(|err| tracing::warn!(%err, "the assistant's facts could not be read"))
+                .ok(),
+            None => None,
+        };
+        let prompt = match facts_now {
+            Some(now) => {
+                let known = told.name.replace(now.lines.clone());
+                if !std::mem::replace(&mut told.assistant, true) {
+                    let notes = now
+                        .notes
+                        .map(|notes| format!("{notes}\n"))
+                        .unwrap_or_default();
+                    format!(
+                        "{}\n{}\n{notes}\n{prompt}",
+                        forge_core::surface::assistant::NOTE,
+                        now.lines
+                    )
+                } else if known.as_ref() != Some(&now.lines) {
+                    format!("{}\n\n{prompt}", now.lines)
+                } else {
+                    prompt
+                }
+            }
+            None => prompt,
         };
         let prompt = match &brief_note {
             Some(note) => format!("{note}\n\n{prompt}"),
@@ -1479,17 +1580,22 @@ impl TurnService {
         } else {
             prompt
         };
-        let ask_first = blocking(&self.inner.store, move |s| {
-            crate::rules_wire::auto_rule(s, project_id, start.session, now_ms())
+        let (ask_first, full, notes_only) = blocking(&self.inner.store, move |s| {
+            let auto = crate::rules_wire::auto_rule(s, project_id, start.session, now_ms())?;
+            let full = crate::rules_wire::full_rule(s, project_id, start.session, now_ms())?;
+            let notes = crate::assistant_wire::in_home(s, start.session)?;
+            Ok((auto.is_some() && full.is_none(), full.is_some(), notes))
         })
         .await
-        .map(|rule| rule.is_some())
         .unwrap_or_else(|err| {
             tracing::warn!(%err, "the approval mode could not be read; the engine asks first");
-            true
+            (true, false, false)
         });
         let request = TurnRequest {
+            claude_settings,
+            notes_only,
             ask_first,
+            full_control: data_folder.filter(|_| full),
             images,
             prompt,
             model: policy.model.as_ref().map(|m| m.as_str().to_owned()),
@@ -1575,7 +1681,7 @@ impl TurnService {
 
         {
             let mut state = self.inner.state.lock().await;
-            state.running.insert(
+            let claimed = state.running.insert(
                 start.session,
                 RunningState::Running {
                     project: row.session.project,
@@ -1583,6 +1689,9 @@ impl TurnService {
                     interrupt: Arc::clone(&driven.interrupt),
                 },
             );
+            if let Some(RunningState::Claimed { stop: true, .. }) = claimed {
+                driven.interrupt.interrupt();
+            }
         }
         let news = news.filter(|news| news.line.is_some()).map(Arc::new);
         if let Some(news) = news.clone() {
@@ -1677,6 +1786,42 @@ impl TurnService {
         }
     }
 
+    pub(crate) async fn any_running(&self) -> bool {
+        !self.inner.state.lock().await.running.is_empty()
+    }
+
+    pub(crate) async fn interrupt_sessions(
+        &self,
+        pick: impl Fn(SessionId) -> bool,
+    ) -> Vec<SessionId> {
+        let mut sessions = Vec::new();
+        let mut controls: Vec<Arc<dyn TurnInterrupt>> = Vec::new();
+        {
+            let mut state = self.inner.state.lock().await;
+            for (session, state) in &mut state.running {
+                if !pick(*session) {
+                    continue;
+                }
+                match state {
+                    RunningState::Running { interrupt, .. } => {
+                        controls.push(Arc::clone(interrupt));
+                    }
+                    RunningState::Claimed {
+                        counts_project: true,
+                        stop,
+                        ..
+                    } => *stop = true,
+                    RunningState::Claimed { .. } => continue,
+                }
+                sessions.push(*session);
+            }
+        }
+        for control in controls {
+            control.interrupt();
+        }
+        sessions
+    }
+
     /// Interrupt a running turn. Repeating it or interrupting after completion is a no-op.
     pub async fn interrupt_turn(&self, turn: TurnId) {
         let control = {
@@ -1750,6 +1895,7 @@ impl TurnService {
                     project: row.session.project,
                     counts_project: false,
                     rewind_claim: true,
+                    stop: false,
                 },
             );
         }
@@ -2172,7 +2318,16 @@ impl TurnService {
                 }
                 let root = service.project_root(row.session.project).await?;
                 service
-                    .start_turn_placed(start, root.clone(), root, None, false, chained)
+                    .start_turn_placed(
+                        start,
+                        root.clone(),
+                        root,
+                        None,
+                        Placing {
+                            follow_up: chained,
+                            ..Placing::default()
+                        },
+                    )
                     .await
             }
             .await;
@@ -2434,7 +2589,10 @@ fn rewind_key(session: SessionId) -> String {
 }
 
 /// Checks every attachment and returns the absolute paths of the images among them.
-fn validate_attachments(root: &Path, attachments: &[PathBuf]) -> Result<Vec<PathBuf>, TurnError> {
+fn validate_attachments(
+    roots: &[PathBuf],
+    attachments: &[PathBuf],
+) -> Result<Vec<PathBuf>, TurnError> {
     let mut images = Vec::new();
     if attachments.is_empty() {
         return Ok(images);
@@ -2447,9 +2605,14 @@ fn validate_attachments(root: &Path, attachments: &[PathBuf]) -> Result<Vec<Path
             .to_string(),
         ));
     }
+    let Some((root, others)) = roots.split_first() else {
+        return Err(TurnError::BadInput("the chat has no folder".to_owned()));
+    };
     let canonical_root = root
         .canonicalize()
         .map_err(|err| TurnError::BadInput(format!("project root cannot be read: {err}")))?;
+    let mut allowed = vec![canonical_root];
+    allowed.extend(others.iter().filter_map(|root| root.canonicalize().ok()));
     for attachment in attachments {
         let path = if attachment.is_absolute() {
             attachment.clone()
@@ -2462,7 +2625,7 @@ fn validate_attachments(root: &Path, attachments: &[PathBuf]) -> Result<Vec<Path
                 attachment.display()
             ))
         })?;
-        if !canonical.starts_with(&canonical_root) {
+        if !allowed.iter().any(|root| canonical.starts_with(root)) {
             return Err(TurnError::BadInput(format!(
                 "attachment {} is outside the project. Attach it again from the composer so Forge keeps a copy inside the project.",
                 attachment.display()

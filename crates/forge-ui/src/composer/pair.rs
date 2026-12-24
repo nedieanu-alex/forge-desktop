@@ -15,7 +15,7 @@ pub fn select_pair_recipe(settings: &mut SessionSettings, recipe: Option<RecipeI
     settings.pair = recipe;
 }
 
-fn engine_name(engine: EngineKind) -> &'static str {
+pub(crate) fn engine_name(engine: EngineKind) -> &'static str {
     match engine {
         EngineKind::Claude => "Claude",
         EngineKind::Codex => "Codex",

@@ -19,6 +19,14 @@ use crate::kit::{Btn, StateDot};
 use crate::theme::{Theme, font_medium, font_regular, font_semibold};
 
 pub const HEADS_EMPTY_TITLE: &str = "No heads yet.";
+const HEADS_HOWTO: [&str; 2] = [
+    "Pick Hydra on the agent chip in the composer;",
+    "the lead then spawns heads here.",
+];
+pub const HEADS_NO_PROJECT: [&str; 2] = [
+    "Open a folder, then pick Hydra in a chat;",
+    "its heads show up here.",
+];
 pub const HEADS_WAITING_TITLE: &str = "The lead spawns heads when it needs them.";
 
 const HEADER_HEIGHT: f32 = 30.0;
@@ -1061,7 +1069,7 @@ fn reply_row(
     }
 }
 
-fn empty_note(ui: &mut Ui, theme: &Theme, rect: Rect, pair_on: bool) {
+fn empty_note(ui: &mut Ui, theme: &Theme, rect: Rect, pair_on: bool, project: bool) {
     let c = theme.colors;
     let title = if pair_on {
         HEADS_WAITING_TITLE
@@ -1085,10 +1093,12 @@ fn empty_note(ui: &mut Ui, theme: &Theme, rect: Rect, pair_on: bool) {
     );
     y += h + theme.space.s6;
     if !pair_on {
-        for line in [
-            "Pick Hydra on the agent chip in the composer;",
-            "the lead then spawns heads here.",
-        ] {
+        let lines = if project {
+            HEADS_HOWTO
+        } else {
+            HEADS_NO_PROJECT
+        };
+        for line in lines {
             let galley = one_line(
                 painter,
                 line,
@@ -1179,12 +1189,10 @@ fn show_team(
         let title =
             painter.layout_no_wrap("Team".to_owned(), font_semibold(theme.text.base), c.text);
         let title_width = title.size().x;
-        let baseline = area.top() + HEADER_HEIGHT;
-        painter.galley(
-            pos2(area.left() + theme.space.s4, baseline - title.size().y),
-            title,
-            c.text,
-        );
+        let line = area.top() + theme.title_line() - theme.sizes.panel_pad;
+        let top = line - title.size().y / 2.0;
+        let baseline = top + title.size().y;
+        painter.galley(pos2(area.left() + theme.space.s4, top), title, c.text);
         let counts = if lead.is_some() && model.open_count() > 0 {
             counts_text(model)
         } else {
@@ -1210,7 +1218,7 @@ fn show_team(
 
     let Some(lead) = lead else {
         let rect = Rect::from_min_max(pos2(area.left(), lead_top), area.max);
-        empty_note(ui, theme, rect, false);
+        empty_note(ui, theme, rect, false, state.project.is_some());
         return actions;
     };
 
@@ -1252,7 +1260,7 @@ fn show_team(
         .filter(|head| head.is_open() || team.focus == Focus::Head(head.row.id))
         .collect();
     if shown.is_empty() {
-        empty_note(ui, theme, list_rect, pair_on);
+        empty_note(ui, theme, list_rect, pair_on, state.project.is_some());
     } else if list_rect.height() > 1.0 {
         let mut list_ui = ui.new_child(
             UiBuilder::new()

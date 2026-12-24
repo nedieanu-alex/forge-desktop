@@ -15,6 +15,7 @@ use crate::ipc_repo::{RepoRequest, StageOp};
 use crate::ipc_session::SessionCall;
 use crate::ipc_settings::SettingsCall;
 use crate::ipc_term::TermRequest;
+use crate::voice_pack::VoicePackCall;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exposure {
@@ -118,7 +119,15 @@ pub fn exposure(req: &Request) -> Exposure {
         Request::OpenProject { .. } => projects::EXPOSE_OPEN,
         Request::UpdateSession { .. } => sessions::EXPOSE_UPDATE,
         Request::DeleteSession { .. } => sessions::EXPOSE_DELETE,
-        Request::StartTurn(_) => sessions::EXPOSE_SEND,
+        Request::StartTurn(_) | Request::StartSpokenTurn(_) => sessions::EXPOSE_SEND,
+        Request::VoiceState
+        | Request::VoicePack {
+            call: VoicePackCall::Read,
+        } => assistant::EXPOSE_VOICE,
+        Request::VoicePack {
+            call: VoicePackCall::Download { .. } | VoicePackCall::Stop | VoicePackCall::Remove,
+        } => Exposure::NotForAgents(NotForAgents::Install),
+        Request::Talking { .. } => Exposure::NotForAgents(NotForAgents::WindowHost),
         Request::InterruptTurn { .. } => sessions::EXPOSE_INTERRUPT,
         Request::Rewind { .. } => sessions::EXPOSE_REWIND,
         Request::Engines => engines::EXPOSE_ENGINES,
@@ -204,7 +213,14 @@ fn session_exposure(call: &SessionCall) -> Exposure {
         SessionCall::QuestionSkip { .. } => question::EXPOSE_SKIP,
         SessionCall::Retry { .. } => retry::EXPOSE_RETRY,
         SessionCall::Assistant { .. } => assistant::EXPOSE_ASSISTANT,
-        SessionCall::AssistantOpen { .. } => Exposure::NotForAgents(NotForAgents::WindowHost),
+        SessionCall::AssistantAlone { .. } => assistant::EXPOSE_ALONE,
+        SessionCall::StopAll => assistant::EXPOSE_STOP_ALL,
+        SessionCall::AssistantOpen { .. }
+        | SessionCall::AssistantNotes
+        | SessionCall::AssistantSaveNotes { .. }
+        | SessionCall::AssistantReportSeen { .. } => {
+            Exposure::NotForAgents(NotForAgents::WindowHost)
+        }
     }
 }
 
@@ -264,6 +280,10 @@ pub fn request_cap(req: &Request) -> Option<&McpCap> {
         | Request::AddAgent { .. }
         | Request::RemoveAgent { .. }
         | Request::StartTurn(_)
+        | Request::StartSpokenTurn(_)
+        | Request::VoicePack { .. }
+        | Request::VoiceState
+        | Request::Talking { .. }
         | Request::InterruptTurn { .. }
         | Request::Rewind { .. }
         | Request::Repo(_)

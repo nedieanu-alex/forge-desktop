@@ -212,8 +212,6 @@ pub fn show(ui: &mut Ui, state: &mut State, port: &mut dyn AgentPort, cx: &mut C
     }
     show_found(ui, state, port, &theme);
     ui.add_space(theme.space.s22);
-    show_defaults(ui, state, &theme);
-    ui.add_space(theme.space.s22);
     show_lists(ui, state, port, &theme);
     ui.add_space(theme.space.s22);
     show_keys(ui, state, port, &theme);
@@ -446,35 +444,6 @@ fn show_add_form(ui: &mut Ui, state: &mut State, port: &mut dyn AgentPort, theme
             args,
         }));
     }
-}
-
-fn show_defaults(ui: &mut Ui, state: &State, theme: &Theme) {
-    kit::heading(ui, theme, "Defaults for new sessions");
-    ui.add_space(theme.space.s10);
-    let first = state.engines.iter().find(|info| info.installed);
-    let engine = first.map_or_else(|| "—".to_owned(), engine_name);
-    let model = first
-        .and_then(|info| info.models.first().map(|m| m.id.as_str().to_owned()))
-        .unwrap_or_else(|| "—".to_owned());
-    for (title, description, value) in [
-        ("Engine", "", engine),
-        ("Model", "", model),
-        ("Effort", "", "—".to_owned()),
-        (
-            "Small jobs",
-            "Session titles, commit messages and Ask mode.",
-            "—".to_owned(),
-        ),
-    ] {
-        kit::read_row(ui, theme, title, description, &value);
-    }
-    ui.add_space(theme.space.s4);
-    kit::muted_sized(
-        ui,
-        theme,
-        "Shown for reference. Pick the engine and model per session in the composer.",
-        theme.text.meta,
-    );
 }
 
 fn show_lists(ui: &mut Ui, state: &mut State, port: &mut dyn AgentPort, theme: &Theme) {

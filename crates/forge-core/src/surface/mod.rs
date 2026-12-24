@@ -4,6 +4,7 @@ pub mod artifacts;
 pub mod assistant;
 pub mod bench;
 pub mod browser;
+pub mod careful;
 pub mod catalogue;
 pub mod compact;
 pub mod editor;

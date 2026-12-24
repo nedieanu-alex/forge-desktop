@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use serde::{Deserialize, Serialize};
+
 use crate::worker::{Limits, Remote};
 
 pub const QUEUE_LIMIT: usize = 32;
@@ -9,7 +11,7 @@ pub const MAX_RATE_PCT: u16 = 180;
 
 pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VoiceInfo {
     pub id: String,
     pub name: String,

@@ -2,6 +2,7 @@
 mod apartment;
 #[cfg(any(target_os = "macos", test))]
 mod files;
+pub mod helper;
 mod loudness;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -9,6 +10,7 @@ mod mac;
 mod say_list;
 mod sentences;
 mod speaker;
+pub mod talk;
 mod voices;
 #[cfg(windows)]
 mod win;

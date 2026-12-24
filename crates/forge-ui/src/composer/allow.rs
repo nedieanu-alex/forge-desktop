@@ -3,8 +3,12 @@ use std::collections::HashMap;
 use egui::{Color32, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
 use forge_core::engine::EngineKind;
 use forge_core::ipc_m8::RuleId;
-use forge_core::surface::approval::{AUTO, EVERYTHING, RULE_CHANGED, stands_for_many};
+use forge_core::settings::{ASSISTANT_ASKS, ASSISTANT_CAREFUL, ASSISTANT_FULL, FULL_CONTROL};
+use forge_core::surface::approval::{
+    AUTO, EVERYTHING, FULL, FULL_EVERYWHERE, RULE_CHANGED, stands_for_many,
+};
 use forge_core::surface::grants::{APPROVAL_RULE_ADD, APPROVAL_RULE_REMOVE, APPROVAL_RULES};
+use forge_core::surface::settings::{SETTINGS_CHANGED, SETTINGS_SET};
 use forge_core::views_m8::RuleRow;
 use forge_core::{Event, ProjectId, SessionId, UnixMs};
 use serde_json::json;
@@ -19,6 +23,24 @@ const MENU_WIDTH: f32 = 346.0;
 const ASK_LABEL: &str = "Ask me ⌄";
 const AUTO_LABEL: &str = "Auto ⌄";
 const ALL_LABEL: &str = "Allow all ⌄";
+const FULL_LABEL: &str = "Full control ⌄";
+const CAREFUL_LABEL: &str = "Careful ⌄";
+pub const HIS_TITLE: &str = "What he may do without asking";
+pub const HIS_CHOICES: [(His, &str, &str); 3] = [
+    (
+        His::Ask,
+        "Ask me",
+        "Reading and editing in a project run. Every other step asks.",
+    ),
+    (
+        His::Careful,
+        "Careful",
+        "He works on his own. He asks before he sends something out, deletes for good, installs, or controls another program.",
+    ),
+    (His::Full, "Full control", "Nothing asks."),
+];
+pub const HIS_NOTE: &str =
+    "Counts for him and every chat he starts, in every project. Other chats keep their own choice.";
 const TITLE: &str = "When an agent wants to do something";
 const STILL_ASKS: &str = "Auto still asks before";
 const ASKS_BEFORE: &[&str] = &[
@@ -28,25 +50,87 @@ const ASKS_BEFORE: &[&str] = &[
     "leaving the project",
     "deleting what git can't bring back",
 ];
-const OTHERS_LINE: &str = "Codex and other agents follow their own rules for their commands.";
-const CODEX_NOTE: &str = "Codex does not ask Forge about its steps. It works in its own sandbox. Auto counts for the Claude heads of this chat.";
-const OTHER_NOTE: &str = "This agent does not ask you about its steps. Its own rules decide, and Forge only refuses files outside the project. Auto counts for the Claude heads of this chat.";
+const OTHERS_LINE: &str = "Codex and other agents follow their own rules for their commands, until they get Full control.";
+const LATER_NOTE: &str =
+    "For Codex and other agents a change counts from the next message. Stop ends the running one.";
+const CODEX_NOTE: &str = "Codex does not ask Forge about its steps. It works in its own sandbox. Auto counts for the Claude heads of this chat. Full control opens the sandbox from the next message.";
+const OTHER_NOTE: &str = "This agent does not ask you about its steps. Its own rules decide, and Forge refuses files outside the project. Auto counts for the Claude heads of this chat. Full control opens other folders from the next message.";
+pub const FULL_NEVER: &str =
+    "Never, also with Full control: Forge's Vault, remote access and permissions.";
+pub const FULL_RISK: &str = "Commands can read and delete any file your account can, also keys kept in files. No restore point brings back what is outside the project.";
+pub const FULL_NOTE: &str = "Commands then reach every file your account can. Never the Vault, remote access or permissions.";
+const FORGE_WIDE: &str =
+    "On for all of Forge. Any other choice here turns it off for every project.";
+const OLD_ALL: &str = "Allow all is the older choice and still asks before installs and a few more steps. Full control does not.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AllowAll {
     #[default]
     Ask,
     Auto,
+    EverythingSession,
+    EverythingProject,
     Session,
     Project,
+    Forge,
+}
+
+impl AllowAll {
+    pub fn full(self) -> bool {
+        self >= AllowAll::Session
+    }
+
+    fn older(self) -> bool {
+        matches!(
+            self,
+            AllowAll::EverythingSession | AllowAll::EverythingProject
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum His {
+    Ask,
+    #[default]
+    Careful,
+    Full,
+}
+
+impl His {
+    pub fn of(value: &str) -> Self {
+        match value {
+            ASSISTANT_ASKS => His::Ask,
+            ASSISTANT_FULL => His::Full,
+            _ => His::Careful,
+        }
+    }
+
+    pub fn value(self) -> &'static str {
+        match self {
+            His::Ask => ASSISTANT_ASKS,
+            His::Careful => ASSISTANT_CAREFUL,
+            His::Full => ASSISTANT_FULL,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            His::Ask => ASK_LABEL,
+            His::Careful => CAREFUL_LABEL,
+            His::Full => FULL_LABEL,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct AllowBook {
+    pub his: His,
+    pub his_chats: Vec<SessionId>,
     rules: Vec<RuleRow>,
     read_for: Option<ProjectId>,
     read: Option<PortCommandId>,
     calls: HashMap<PortCommandId, SessionId>,
+    switches: HashMap<PortCommandId, bool>,
     shown: Option<(SessionId, AllowAll)>,
     pub draft: AllowAll,
     error: Option<String>,
@@ -57,6 +141,7 @@ impl AllowBook {
         self.read_for = None;
         self.read = None;
         self.calls.clear();
+        self.switches.clear();
         self.shown = None;
     }
 
@@ -70,7 +155,8 @@ impl AllowBook {
             return;
         }
         self.read_for = Some(project);
-        self.rules.retain(|rule| rule.project == project);
+        self.rules
+            .retain(|rule| rule.project == project || rule.id == FULL_EVERYWHERE);
         self.read = Some(port.read(APPROVAL_RULES, json!({"project": project.0}), person));
     }
 
@@ -81,18 +167,31 @@ impl AllowBook {
         now: UnixMs,
     ) -> impl Iterator<Item = (&RuleRow, AllowAll)> {
         self.rules.iter().filter_map(move |rule| {
+            if rule.id == FULL_EVERYWHERE {
+                return Some((rule, AllowAll::Forge));
+            }
             let here = rule.project == project
                 && rule.role.is_none()
                 && rule.expires_ms.is_none_or(|at| at > now);
-            let auto = rule.action == AUTO;
-            match rule.session {
-                Some(only) if here && only == session && auto => Some((rule, AllowAll::Auto)),
-                _ if auto => None,
-                None if here => Some((rule, AllowAll::Project)),
-                Some(only) if here && only == session => Some((rule, AllowAll::Session)),
-                _ => None,
-            }
+            let ours = rule.session.is_none_or(|only| only == session);
+            let found = match (rule.action.as_str(), rule.session) {
+                (AUTO, Some(_)) => AllowAll::Auto,
+                (EVERYTHING, Some(_)) => AllowAll::EverythingSession,
+                (EVERYTHING, None) => AllowAll::EverythingProject,
+                (FULL, Some(_)) => AllowAll::Session,
+                (FULL, None) => AllowAll::Project,
+                _ => return None,
+            };
+            (here && ours).then_some((rule, found))
         })
+    }
+
+    pub fn his_of(&self, session: SessionId) -> Option<His> {
+        self.his_chats.contains(&session).then_some(self.his)
+    }
+
+    pub fn everywhere_on(&self) -> bool {
+        self.rules.iter().any(|rule| rule.id == FULL_EVERYWHERE)
     }
 
     pub fn mode(&self, project: ProjectId, session: SessionId, now: UnixMs) -> AllowAll {
@@ -126,13 +225,15 @@ impl AllowBook {
         self.error = None;
         if draft {
             self.draft = match choice {
-                AllowAll::Project => AllowAll::Ask,
+                AllowAll::Project | AllowAll::Forge => AllowAll::Ask,
                 other => other,
             };
         }
         let kept = standing.iter().any(|(_, found)| *found == choice);
-        let waits_for_chat = draft && choice != AllowAll::Project;
-        if choice != AllowAll::Ask && !kept && !waits_for_chat {
+        let waits_for_chat = draft && !matches!(choice, AllowAll::Project | AllowAll::Forge);
+        if choice == AllowAll::Forge && !kept {
+            self.switch(port, true, session, person);
+        } else if choice != AllowAll::Ask && !kept && !waits_for_chat {
             let id = port.act(
                 APPROVAL_RULE_ADD,
                 rule_input(choice, project, session),
@@ -141,6 +242,10 @@ impl AllowBook {
             self.calls.insert(id, session);
         }
         for (rule, _) in standing.iter().filter(|(_, found)| *found != choice) {
+            if *rule == FULL_EVERYWHERE {
+                self.switch(port, false, session, person);
+                continue;
+            }
             let id = port.act(APPROVAL_RULE_REMOVE, json!({"id": rule.0}), person);
             self.calls.insert(id, session);
         }
@@ -151,6 +256,35 @@ impl AllowBook {
             .then_some((session, choice));
     }
 
+    fn switch(
+        &mut self,
+        port: &mut dyn AgentPort,
+        on: bool,
+        session: SessionId,
+        person: forge_core::ipc::PersonTarget,
+    ) {
+        let input = json!({"key": FULL_CONTROL, "flag": on, "layer": "app"});
+        let id = port.act(SETTINGS_SET, input, person);
+        self.calls.insert(id, session);
+        self.switches.insert(id, on);
+    }
+
+    fn everywhere(&mut self, on: bool) {
+        self.rules.retain(|rule| rule.id != FULL_EVERYWHERE);
+        if on {
+            self.rules.push(RuleRow {
+                id: FULL_EVERYWHERE,
+                action: FULL.to_owned(),
+                project: ProjectId(0),
+                role: None,
+                session: None,
+                expires_ms: None,
+                created_ms: 0,
+                created_by: String::new(),
+            });
+        }
+    }
+
     pub fn add(&mut self, rule: RuleRow) {
         if stands_for_many(&rule.action) && !self.rules.iter().any(|known| known.id == rule.id) {
             self.rules.push(rule);
@@ -158,6 +292,13 @@ impl AllowBook {
     }
 
     pub fn apply_event(&mut self, event: &Event) -> bool {
+        if event.kind == SETTINGS_CHANGED
+            && event.payload.get("key").and_then(|key| key.as_str()) == Some(FULL_CONTROL)
+        {
+            let on = event.payload.get("value").and_then(|on| on.as_bool());
+            self.everywhere(on == Some(true));
+            return false;
+        }
         if event.kind != RULE_CHANGED {
             return false;
         }
@@ -198,6 +339,9 @@ impl AllowBook {
             return Some((SessionId(0), None));
         }
         let session = self.calls.remove(&command)?;
+        if let (Some(on), Ok(_)) = (self.switches.remove(&command), result) {
+            self.everywhere(on);
+        }
         match result {
             Ok(PortOutcome::Acted { outcome, .. }) => {
                 let rule = outcome
@@ -222,11 +366,7 @@ impl AllowBook {
 }
 
 fn rule_input(choice: AllowAll, project: ProjectId, session: SessionId) -> serde_json::Value {
-    let action = if choice == AllowAll::Auto {
-        AUTO
-    } else {
-        EVERYTHING
-    };
+    let action = if choice == AllowAll::Auto { AUTO } else { FULL };
     let mut input = json!({"action": action, "project": project.0});
     if choice != AllowAll::Project {
         input["session"] = json!(session.0);
@@ -254,14 +394,15 @@ pub(super) fn label(mode: AllowAll) -> &'static str {
     match mode {
         AllowAll::Ask => ASK_LABEL,
         AllowAll::Auto => AUTO_LABEL,
-        AllowAll::Session | AllowAll::Project => ALL_LABEL,
+        AllowAll::EverythingSession | AllowAll::EverythingProject => ALL_LABEL,
+        AllowAll::Session | AllowAll::Project | AllowAll::Forge => FULL_LABEL,
     }
 }
 
 fn chip_font(theme: &Theme, mode: AllowAll) -> egui::FontId {
     match mode {
         AllowAll::Ask => font_regular(theme.text.chip),
-        AllowAll::Auto | AllowAll::Session | AllowAll::Project => font_medium(theme.text.chip),
+        _ => font_medium(theme.text.chip),
     }
 }
 
@@ -366,6 +507,102 @@ fn asks_before(ui: &mut Ui, theme: &Theme) {
     chips.show(ui, |ui| ui.horizontal_wrapped(row));
 }
 
+pub(super) fn his_chip_width(ui: &Ui, theme: &Theme, his: His) -> f32 {
+    crate::theme::text_width(ui.painter(), his.label(), his_font(theme, his)) + 14.0
+}
+
+fn his_font(theme: &Theme, his: His) -> egui::FontId {
+    chip_font(
+        theme,
+        if his == His::Ask {
+            AllowAll::Ask
+        } else {
+            AllowAll::Auto
+        },
+    )
+}
+
+fn chip(
+    ui: &Ui,
+    theme: &Theme,
+    (rect, button): (Rect, &egui::Response),
+    (label, font): (&str, egui::FontId),
+    mode: AllowAll,
+) {
+    let c = theme.colors;
+    let (fill, border, text) = match (mode, button.hovered()) {
+        (AllowAll::Auto, true) => (c.hover, c.primary_bg, c.text_strong),
+        (AllowAll::Auto, false) => (c.surface, c.primary_bg, c.text_strong),
+        (AllowAll::Ask, true) => (c.hover, c.border, c.text_2),
+        (AllowAll::Ask, false) => (c.surface, c.border, c.text_2),
+        _ => (c.needs_bg, c.needs_border, c.needs_text),
+    };
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(theme.radii.r7),
+        fill,
+        Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        font,
+        text,
+    );
+}
+
+pub(super) fn show_his(ui: &mut Ui, theme: &Theme, his: His) -> Option<His> {
+    let c = theme.colors;
+    let (rect, button) = ui.allocate_exact_size(
+        vec2(his_chip_width(ui, theme, his), theme.sizes.small_btn),
+        Sense::click(),
+    );
+    AgentControl::button("composer.allow", format!("{HIS_TITLE}: {}", his.value()))
+        .attach(ui, &button);
+    let look = match his {
+        His::Ask => AllowAll::Ask,
+        His::Careful => AllowAll::Auto,
+        His::Full => AllowAll::Session,
+    };
+    chip(
+        ui,
+        theme,
+        (rect, &button),
+        (his.label(), his_font(theme, his)),
+        look,
+    );
+    let mut picked = None;
+    egui::Popup::menu(&button)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .gap(theme.space.s4)
+        .width(MENU_WIDTH)
+        .frame(crate::sessions::popup_frame(theme))
+        .show_solid(&button.ctx, |ui| {
+            ui.set_width(MENU_WIDTH);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.add_space(theme.space.s4);
+            line(ui, theme, HIS_TITLE, c.text_muted);
+            ui.add_space(theme.space.s2);
+            for (choice, title, detail) in HIS_CHOICES {
+                let id = format!("composer.allow.his:{}", choice.value());
+                if option(ui, theme, (&id, title, detail), choice == his) {
+                    picked = (choice != his).then_some(choice);
+                    egui::Popup::close_all(ui.ctx());
+                }
+            }
+            ui.separator();
+            line(ui, theme, HIS_NOTE, c.text_muted);
+            if his == His::Full {
+                line(ui, theme, FULL_NEVER, c.text_2);
+                line(ui, theme, FULL_RISK, c.text_muted);
+            }
+            ui.add_space(theme.space.s8);
+        });
+    picked
+}
+
 pub(super) fn show(
     ui: &mut Ui,
     theme: &Theme,
@@ -382,30 +619,19 @@ pub(super) fn show(
     let name = match mode {
         AllowAll::Ask => "Approvals: ask me",
         AllowAll::Auto => "Approvals: auto",
-        AllowAll::Session => "Approvals: allow all in this session",
-        AllowAll::Project => "Approvals: allow all in this project",
+        AllowAll::EverythingSession => "Approvals: allow all in this session",
+        AllowAll::EverythingProject => "Approvals: allow all in this project",
+        AllowAll::Session => "Approvals: full control in this session",
+        AllowAll::Project => "Approvals: full control in this project",
+        AllowAll::Forge => "Approvals: full control in all of Forge",
     };
     AgentControl::button("composer.allow", name).attach(ui, &button);
-    let (fill, border, text) = match (mode, button.hovered()) {
-        (AllowAll::Session | AllowAll::Project, _) => (c.needs_bg, c.needs_border, c.needs_text),
-        (AllowAll::Auto, true) => (c.hover, c.primary_bg, c.text_strong),
-        (AllowAll::Auto, false) => (c.surface, c.primary_bg, c.text_strong),
-        (AllowAll::Ask, true) => (c.hover, c.border, c.text_2),
-        (AllowAll::Ask, false) => (c.surface, c.border, c.text_2),
-    };
-    ui.painter().rect(
-        rect,
-        CornerRadius::same(theme.radii.r7),
-        fill,
-        Stroke::new(1.0, border),
-        egui::StrokeKind::Inside,
-    );
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        label(mode),
-        chip_font(theme, mode),
-        text,
+    chip(
+        ui,
+        theme,
+        (rect, &button),
+        (label(mode), chip_font(theme, mode)),
+        mode,
     );
     let mut picked = None;
     egui::Popup::menu(&button)
@@ -418,6 +644,9 @@ pub(super) fn show(
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.add_space(theme.space.s4);
             line(ui, theme, TITLE, c.text_muted);
+            if mode == AllowAll::Forge {
+                line(ui, theme, FORGE_WIDE, c.needs_text);
+            }
             ui.add_space(theme.space.s2);
             let options = [
                 (
@@ -440,16 +669,24 @@ pub(super) fn show(
                     AllowAll::Session,
                     (
                         "composer.allow.session",
-                        "Allow all in this session",
-                        "Pushes, installs and deletes too. Until the session ends.",
+                        "Full control in this session",
+                        "Nothing asks: every command, pushes, installs, deletes, other folders. Its heads too.",
                     ),
                 ),
                 (
                     AllowAll::Project,
                     (
                         "composer.allow.project",
-                        "Allow all in this project",
-                        "Every session of this project, its heads too.",
+                        "Full control in this project",
+                        "Every session of this project.",
+                    ),
+                ),
+                (
+                    AllowAll::Forge,
+                    (
+                        "composer.allow.forge",
+                        "Full control in all of Forge",
+                        "Every session of every project, and they may work in each other's projects.",
                     ),
                 ),
             ];
@@ -462,6 +699,14 @@ pub(super) fn show(
             ui.separator();
             match &book.error {
                 Some(error) => line(ui, theme, &format!("Not changed: {error}"), c.error),
+                None if mode.full() => {
+                    line(ui, theme, FULL_NEVER, c.text_2);
+                    line(ui, theme, FULL_RISK, c.text_muted);
+                    if engine != EngineKind::Claude || other_heads {
+                        line(ui, theme, LATER_NOTE, c.text_muted);
+                    }
+                }
+                None if mode.older() => line(ui, theme, OLD_ALL, c.text_muted),
                 None => match engine {
                     EngineKind::Claude => {
                         asks_before(ui, theme);

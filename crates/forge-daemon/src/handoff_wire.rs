@@ -171,8 +171,23 @@ fn origin_of(store: &dyn Store, session: SessionId) -> Result<Option<String>, St
 fn carried_origin(
     store: &dyn Store,
     actor: Option<SessionId>,
+    person: bool,
     from: SessionId,
 ) -> Result<Option<String>, StoreError> {
+    if person && crate::his_rules::master_of(store, from)?.is_some() {
+        return Ok(None);
+    }
+    if let Some(actor) = actor
+        && crate::his_rules::master_of(store, actor)?.is_some()
+    {
+        let passes_on = crate::his_rules::master_of(store, from)?.is_some()
+            && !crate::assistant_wire::in_home(store, from)?;
+        return if passes_on {
+            origin_of(store, from)
+        } else {
+            Ok(Some(format!("agent:{}", actor.0)))
+        };
+    }
     if let Some(origin) = origin_of(store, from)? {
         return Ok(Some(origin));
     }
@@ -193,6 +208,7 @@ fn row_of(store: &dyn Store, session: SessionId) -> Result<Option<SessionRow>, S
 fn load(
     store: &dyn Store,
     actor: Option<SessionId>,
+    person: bool,
     from: SessionId,
     to: Option<SessionId>,
 ) -> Result<Result<Facts, IpcError>, StoreError> {
@@ -207,7 +223,10 @@ fn load(
     };
     let caller = match actor {
         Some(actor) => Some((
-            row_of(store, actor)?.map(|row| row.session.project),
+            match crate::assistant_wire::in_home(store, actor)? {
+                true => Some(source.session.project),
+                false => row_of(store, actor)?.map(|row| row.session.project),
+            },
             running(actor).map(|(_, mode)| mode),
         )),
         None => None,
@@ -232,7 +251,7 @@ fn load(
         }
         None => None,
     };
-    let origin = carried_origin(store, actor, from)?;
+    let origin = carried_origin(store, actor, person, from)?;
     Ok(Ok(Facts {
         source,
         open_heads,
@@ -504,6 +523,11 @@ async fn prepare(
             if s.session_origin(session)?.is_some() {
                 return Ok(());
             }
+            let origin = if fresh {
+                origin
+            } else {
+                format!("handoff:{origin}")
+            };
             if let Err(err) = s.put_session_origin(session, &origin) {
                 if fresh {
                     s.delete_session(session)?;
@@ -555,8 +579,9 @@ fn not_a_person(actor: Option<SessionId>) -> bool {
 
 pub(crate) async fn handoff(shared: &Shared, spec: HandoffSpec) -> Result<Reply, IpcError> {
     let actor = current_actor();
+    let person = crate::assistant_wire::by_the_person();
     let (from, to) = (spec.from, spec.to);
-    let facts = match blocking(&shared.store, move |s| load(s, actor, from, to))
+    let facts = match blocking(&shared.store, move |s| load(s, actor, person, from, to))
         .await
         .map_err(|err| store_error(&err))?
     {
@@ -692,9 +717,12 @@ pub(crate) async fn fork(
     brief: Option<String>,
 ) -> Result<Reply, IpcError> {
     let actor = current_actor();
-    let facts = match blocking(&shared.store, move |s| load(s, actor, session, None))
-        .await
-        .map_err(|err| store_error(&err))?
+    let person = crate::assistant_wire::by_the_person();
+    let facts = match blocking(&shared.store, move |s| {
+        load(s, actor, person, session, None)
+    })
+    .await
+    .map_err(|err| store_error(&err))?
     {
         Ok(facts) => facts,
         Err(err) => return Err(err),

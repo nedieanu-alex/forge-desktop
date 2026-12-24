@@ -11,21 +11,12 @@ use forge_core::surface::artifacts::{
     ARTIFACT_BOARD_ADD, ARTIFACT_BOARD_REMOVE, ARTIFACT_CREATE, ARTIFACT_TREE,
 };
 
-use super::{ArtifactsState, Do, LATER};
+use super::{ArtifactsState, Do};
 use crate::drive::mark::{AgentControl, agent_list, scroll_bars};
-use crate::settings::kit::{
-    Btn, TextBox, disabled_ink, interaction, section_title, soft_fade, state_fill,
-};
+use crate::settings::kit::{Btn, TextBox, interaction, section_title, soft_fade, state_fill};
 use crate::theme::{Theme, font_medium, font_regular};
 
-pub const KINDS: [&str; 6] = [
-    "Design",
-    "Doc",
-    "Slides",
-    "Dashboard",
-    "Whiteboard",
-    "Sheet",
-];
+pub const NEW_DESIGN: &str = "Design";
 pub const DESKTOP_WIDTH: u16 = 1440;
 pub const PHONE_WIDTH: u16 = 390;
 pub const NEW_TITLE_HINT: &str = "Canvas title";
@@ -145,64 +136,31 @@ pub fn show(ui: &mut Ui, state: &mut ArtifactsState, theme: &Theme) -> Vec<Do> {
 fn kinds(ui: &mut Ui, state: &mut ArtifactsState, theme: &Theme, todo: &mut Vec<Do>) {
     let c = theme.colors;
     header(ui, theme, "New artifact", 0.0);
-    let gap = theme.space.s6;
-    let width = (ui.available_width() - gap) / 2.0;
-    let height = theme.sizes.button;
-    for pair in KINDS.chunks(2) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing = vec2(gap, gap);
-            for kind in pair {
-                let (rect, response) = ui.allocate_exact_size(
-                    vec2(width, height),
-                    if *kind == "Design" {
-                        Sense::click()
-                    } else {
-                        Sense::hover()
-                    },
-                );
-                let on = *kind == "Design";
-                let (fill, edge) = if on {
-                    (
-                        state_fill(theme, Some(interaction(&response)), c.surface),
-                        c.border_strong,
-                    )
-                } else {
-                    (Color32::TRANSPARENT, c.selected)
-                };
-                ui.painter().rect(
-                    rect,
-                    CornerRadius::same(theme.radii.r8),
-                    fill,
-                    Stroke::new(1.0, edge),
-                    StrokeKind::Inside,
-                );
-                ui.painter().text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    *kind,
-                    if on {
-                        font_medium(theme.text.small)
-                    } else {
-                        font_regular(theme.text.small)
-                    },
-                    if on { c.text } else { disabled_ink(theme) },
-                );
-                let id = format!("artifacts.new.{}", kind.to_lowercase());
-                let mut control = AgentControl::button(id, *kind);
-                if on {
-                    control = control.action(ARTIFACT_CREATE);
-                } else {
-                    control = control.disabled(LATER);
-                    response.clone().on_hover_text(LATER);
-                }
-                control.attach(ui, &response);
-                if on && response.clicked() {
-                    todo.push(Do::NewDesignOpen);
-                }
-            }
-        });
-        ui.add_space(gap);
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(ui.available_width(), theme.sizes.button),
+        Sense::click(),
+    );
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(theme.radii.r8),
+        state_fill(theme, Some(interaction(&response)), c.surface),
+        Stroke::new(1.0, c.border_strong),
+        StrokeKind::Inside,
+    );
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        NEW_DESIGN,
+        font_medium(theme.text.small),
+        c.text,
+    );
+    AgentControl::button("artifacts.new.design", NEW_DESIGN)
+        .action(ARTIFACT_CREATE)
+        .attach(ui, &response);
+    if response.clicked() {
+        todo.push(Do::NewDesignOpen);
     }
+    ui.add_space(theme.space.s6);
     if let Some(mut title) = state.new_design.take() {
         let submitted = {
             let response = TextBox::new("artifacts.new.title", "New design title")

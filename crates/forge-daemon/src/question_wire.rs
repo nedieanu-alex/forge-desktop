@@ -201,7 +201,7 @@ impl QuestionCtx {
                 &asked.text,
                 asked.options.clone(),
                 true,
-                |id| approvals.hold_question(id, project),
+                |id| approvals.hold_question(id, session, project),
             )
             .await
             .ok()?;
@@ -357,6 +357,11 @@ pub(crate) async fn ask(
     options: Vec<QuestionOption>,
     free_text: bool,
 ) -> Result<Reply, IpcError> {
+    if crate::alone_wire::unanswered(shared, session, &text).await {
+        return Ok(refused(SessionError::Refused(
+            crate::permission_wire::CHOOSE_YOURSELF.to_owned(),
+        )));
+    }
     answer_of(
         QuestionCtx::of(shared)
             .ask(session, asker, &text, options, free_text)

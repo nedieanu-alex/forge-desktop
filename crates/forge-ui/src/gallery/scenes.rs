@@ -4,7 +4,7 @@ use forge_core::ipc_activity::{ActivityEnd, ProjectActivity};
 use forge_core::{Project, ProjectId, SessionId};
 
 use super::{Env, ONE, Scene, Size, Step, THREE, Themes};
-use super::{assistant, data};
+use super::{assistant, data, talk};
 use crate::Shell;
 use crate::agent::queue::QueuedMessage;
 use crate::automations::{Dialog, Do, Mode};
@@ -90,6 +90,7 @@ fn agent_composer(shell: &mut Shell, _: &Env, _: usize) {
             QueuedMessage {
                 prompt: prompt.to_owned(),
                 attachments: Vec::new(),
+                spoken: false,
             },
             Some(TurnId(9)),
         );
@@ -190,7 +191,7 @@ fn stand(shell: &mut Shell, action: &str) {
 
 fn agent_allow_all(shell: &mut Shell, _: &Env, _: usize) {
     agentic(shell);
-    stand(shell, forge_core::surface::approval::EVERYTHING);
+    stand(shell, forge_core::surface::approval::FULL);
 }
 
 fn agent_auto(shell: &mut Shell, _: &Env, _: usize) {
@@ -205,7 +206,7 @@ fn agent_context(shell: &mut Shell, _: &Env, _: usize) {
 
 fn ide_allow_all(shell: &mut Shell, env: &Env, arg: usize) {
     ide(shell, env, arg);
-    stand(shell, forge_core::surface::approval::EVERYTHING);
+    stand(shell, forge_core::surface::approval::FULL);
 }
 
 fn ide(shell: &mut Shell, env: &Env, _: usize) {
@@ -447,6 +448,28 @@ fn nothing(shell: &mut Shell, _: &Env, _: usize) {
     *shell.agent_state_mut() = crate::agent::state::AgentState::default();
 }
 
+fn needs_you(shell: &mut Shell) {
+    shell.show_sample_notice(&Notice {
+        project: ProjectId(2),
+        name: "docs-site".to_owned(),
+        kind: NoticeKind::NeedsYou,
+        workflow: None,
+    });
+}
+
+fn toast_over_chat(shell: &mut Shell, env: &Env, arg: usize) {
+    approvals_pair(shell, env, arg);
+    needs_you(shell);
+}
+
+fn toast_over_assistant(shell: &mut Shell, env: &Env, _: usize) {
+    assistant::state(shell, env, assistant::NEEDS_YOU);
+    needs_you(shell);
+}
+
+const LOW: &[Size] = &[(960, 600)];
+const HIDE_SESSIONS: &[Step] = &[SETTLE, Step::Click("rail.sessions"), Step::Frames(30)];
+
 fn stress_agent(shell: &mut Shell, _: &Env, _: usize) {
     agentic(shell);
     let state = shell.agent_state_mut();
@@ -476,6 +499,7 @@ fn agent_queue(shell: &mut Shell, _: &Env, _: usize) {
             QueuedMessage {
                 prompt: prompt.to_owned(),
                 attachments: Vec::new(),
+                spoken: false,
             },
             Some(TurnId(9)),
         );
@@ -875,6 +899,15 @@ macro_rules! assistant_state {
     };
 }
 
+macro_rules! talk_state {
+    ($name:literal, $state:expr, $steps:expr) => {
+        arg(
+            scene($name, assistant::SIZES, Themes::Every, talk::state, $steps),
+            $state,
+        )
+    };
+}
+
 const SEE_END: &[Step] = &[SETTLE, Step::Scroll(20_000.0), Step::Frames(6)];
 
 const PC_SIZES: &[Size] = &[(1440, 900), (960, 600)];
@@ -1246,7 +1279,7 @@ pub const SCENES: &[Scene] = &[
     settings_page!("settings-remote", 15),
     settings_page!("settings-updates", 16),
     real(scene("palette", ONE, Themes::Dark, ide, PALETTE)),
-    scene("project-menu", ONE, Themes::Dark, agent, CLICK_PROJECT),
+    scene("project-menu", ONE, Themes::Both, agent, CLICK_PROJECT),
     scene(
         "branch-menu",
         ONE,
@@ -1284,7 +1317,126 @@ pub const SCENES: &[Scene] = &[
     assistant_state!("assistant-full", 12, assistant::SETTLE),
     assistant_state!("assistant-no-voice", 13, assistant::SETTLE),
     assistant_state!("assistant-stopped", 14, assistant::SETTLE),
-    assistant_state!("assistant-voice-menu", 0, assistant::VOICE_MENU),
+    assistant_state!("assistant-last-answer", 16, assistant::SETTLE),
+    assistant_state!(
+        "assistant-whole-chat",
+        16,
+        &[
+            Step::Frames(60),
+            Step::Click("assistant.whole_chat"),
+            Step::Frames(120),
+        ]
+    ),
+    assistant_state!(
+        "assistant-chat-hidden",
+        16,
+        &[
+            Step::Frames(60),
+            Step::Click("assistant.show_chat"),
+            Step::Frames(120),
+        ]
+    ),
+    assistant_state!("assistant-alone", 17, assistant::SETTLE),
+    assistant_state!("assistant-report", 18, assistant::SETTLE),
+    assistant_state!(
+        "assistant-menu",
+        17,
+        &[
+            Step::Frames(60),
+            Step::Click("assistant.menu"),
+            Step::Frames(30),
+        ]
+    ),
+    assistant_state!(
+        "assistant-days",
+        16,
+        &[
+            Step::Frames(60),
+            Step::Click("assistant.menu"),
+            Step::Frames(20),
+            Step::Click("assistant.menu.days"),
+            Step::Frames(30),
+        ]
+    ),
+    assistant_state!(
+        "assistant-notes",
+        16,
+        &[
+            Step::Frames(20),
+            Step::Call(assistant::notes),
+            Step::Frames(30)
+        ]
+    ),
+    arg(
+        scene(
+            "talk-low-needs-you",
+            LOW,
+            Themes::Dark,
+            talk::state,
+            assistant::SETTLE,
+        ),
+        6,
+    ),
+    arg(
+        scene(
+            "talk-low-download-failed",
+            LOW,
+            Themes::Dark,
+            talk::state,
+            assistant::SETTLE,
+        ),
+        14,
+    ),
+    arg(
+        scene(
+            "talk-low-speaking",
+            LOW,
+            Themes::Dark,
+            talk::state,
+            assistant::SETTLE,
+        ),
+        3,
+    ),
+    talk_state!("talk-listening", 0, assistant::SETTLE),
+    talk_state!("talk-waiting", 1, assistant::SETTLE),
+    talk_state!("talk-thinking", 2, assistant::SETTLE),
+    talk_state!("talk-speaking", 3, assistant::SETTLE),
+    talk_state!("talk-long-answer", 19, assistant::SETTLE),
+    talk_state!("talk-long-name", 9, assistant::SETTLE),
+    talk_state!("talk-muted", 4, assistant::SETTLE),
+    talk_state!("talk-no-microphone", 20, assistant::SETTLE),
+    talk_state!("talk-no-loudspeaker", 24, assistant::SETTLE),
+    talk_state!("talk-bar-no-loudspeaker", 25, assistant::SETTLE),
+    talk_state!("talk-ended", 5, assistant::SETTLE),
+    talk_state!("talk-failed", 17, assistant::SETTLE),
+    talk_state!("talk-needs-you", 6, assistant::SETTLE),
+    talk_state!("talk-for-others", 26, assistant::SETTLE),
+    talk_state!("talk-typing", 3, talk::TYPE),
+    talk_state!("talk-bar-agent", 7, assistant::SETTLE),
+    arg(
+        scene(
+            "talk-bar-ide",
+            &[(1440, 900), (960, 600)],
+            Themes::Every,
+            talk::state,
+            assistant::SETTLE,
+        ),
+        8,
+    ),
+    talk_state!("talk-bar-muted", 12, assistant::SETTLE),
+    talk_state!("talk-bar-settings", 21, assistant::SETTLE),
+    talk_state!("talk-menu", 0, talk::MENU),
+    talk_state!("talk-menu-microphones", 0, talk::MICROPHONES),
+    talk_state!("talk-voices", 11, assistant::SETTLE),
+    talk_state!("talk-voices-computer", 11, talk::COMPUTER),
+    talk_state!("talk-voices-no-download", 18, assistant::SETTLE),
+    talk_state!("talk-download", 10, assistant::SETTLE),
+    talk_state!("talk-download-system-drive", 22, assistant::SETTLE),
+    talk_state!("talk-download-running", 13, assistant::SETTLE),
+    talk_state!("talk-download-stopped", 16, assistant::SETTLE),
+    talk_state!("talk-download-failed", 14, assistant::SETTLE),
+    talk_state!("talk-download-no-space", 15, assistant::SETTLE),
+    talk_state!("talk-download-old-processor", 23, assistant::SETTLE),
     scene(
         "assistant-sheet",
         assistant::SHEET,
@@ -1292,5 +1444,20 @@ pub const SCENES: &[Scene] = &[
         assistant::sheet,
         &[],
     ),
-    scene("empty", ONE, Themes::Dark, nothing, &[]),
+    scene("empty", GOAL_SIZES, Themes::Both, nothing, &[]),
+    scene("seo-low", LOW, Themes::Both, seo_deep, &[]),
+    scene(
+        "toast-over-chat",
+        GOAL_SIZES,
+        Themes::Both,
+        toast_over_chat,
+        HIDE_SESSIONS,
+    ),
+    scene(
+        "toast-over-assistant",
+        assistant::SIZES,
+        Themes::Both,
+        toast_over_assistant,
+        assistant::SETTLE,
+    ),
 ];

@@ -162,6 +162,12 @@ pub fn show_transcript(
     show_transcript_with(ui, model, list, theme, None)
 }
 
+pub fn content_width(theme: &Theme, available: f32) -> f32 {
+    (available - 2.0 * content_padding(theme).x)
+        .max(1.0)
+        .min(transcript_column_width(theme))
+}
+
 pub fn show_transcript_with(
     ui: &mut Ui,
     model: &mut TranscriptModel,
@@ -172,7 +178,6 @@ pub fn show_transcript_with(
     // Streaming deltas only mark their block dirty; this is the one parse per frame.
     model.sync_dirty();
     list.set_len(model.len());
-    let padding = content_padding(theme);
     let viewport_height = ui.available_height();
     let area = ui.max_rect();
     transcript_keys(
@@ -182,9 +187,7 @@ pub fn show_transcript_with(
         theme.text.base * theme.text.line,
         viewport_height * 0.9,
     );
-    let width = (ui.available_width() - 2.0 * padding.x)
-        .max(1.0)
-        .min(transcript_column_width(theme));
+    let width = content_width(theme, ui.available_width());
     let gap = block_gap(theme);
     let wheel_up =
         ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.smooth_scroll_delta.y > 0.0);
@@ -195,6 +198,9 @@ pub fn show_transcript_with(
         list.scroll_offset()
     };
     let anchor = (!sticky).then(|| list.anchor_at(width, previous_scroll));
+    let unseen_below = anchor
+        .filter(|anchor| !list.is_measured(width, anchor.index))
+        .map(|anchor| list.height_at(width, anchor.index) - anchor.offset_in_block);
     let mut output = TranscriptOutput::default();
     let offer = model.retry_offer().cloned();
     let fade = ui.spacing().scroll.fade;
@@ -259,7 +265,18 @@ pub fn show_transcript_with(
     let drawn_max = (scroll.content_size.y - scroll.inner_rect.height()).max(0.0);
     let measured_max = list.max_scroll(width, viewport_height);
     let (final_scroll, pinned) = match anchor {
-        Some(anchor) => {
+        Some(mut anchor) => {
+            if let Some(below) = unseen_below {
+                let real = list.height_at(width, anchor.index);
+                let offset = (real - below).max(0.0);
+                if (offset - anchor.offset_in_block).abs() > 0.5 {
+                    anchor.offset_in_block = offset;
+                    if ui.ctx().current_pass_index() == 0 {
+                        ui.ctx().request_discard("earlier message measured");
+                    }
+                    ui.ctx().request_repaint();
+                }
+            }
             // Correct for measured height changes above the viewport while preserving any
             // scrolling the user did during this frame.
             let anchored_scroll = list.scroll_for_anchor(width, anchor);

@@ -37,10 +37,11 @@ use crate::ipc_workflow::{WorkflowCall, WorkflowReply};
 use crate::surface::approval::{ApprovalCall, ApprovalReply};
 use crate::surface::{ActOutcome, DynamicLine, ReadOutcome, SurfaceError, WaitOutcome};
 use crate::ui_drive::{UiCall, UiError, UiReply, UiRequest};
+use crate::voice_pack::{TalkState, VoicePackCall, VoicePackView, VoiceStatus};
 use crate::{Event, EventSeq, NewEvent, Project, ProjectId, SessionId, Topic, UnixMs};
 
 /// Version of this protocol; the daemon rejects a different one.
-pub const PROTOCOL_VERSION: u32 = 42;
+pub const PROTOCOL_VERSION: u32 = 45;
 /// Longest allowed frame (one line), in bytes.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// How long a new connection has to send `Hello`.
@@ -211,6 +212,14 @@ pub enum Request {
         agent: AgentId,
     },
     StartTurn(StartTurn),
+    StartSpokenTurn(StartTurn),
+    VoicePack {
+        call: VoicePackCall,
+    },
+    VoiceState,
+    Talking {
+        talk: TalkState,
+    },
     /// Interrupt a running turn. Interrupt is idempotent.
     InterruptTurn {
         turn: TurnId,
@@ -561,6 +570,13 @@ pub enum Reply {
     Pc {
         reply: PcReply,
     },
+    VoicePack {
+        view: VoicePackView,
+    },
+    VoiceState {
+        voice: VoiceStatus,
+    },
+    TalkNoted,
     Found {
         lines: Vec<DynamicLine>,
     },

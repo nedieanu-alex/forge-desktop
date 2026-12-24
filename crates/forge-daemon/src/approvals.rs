@@ -7,9 +7,9 @@ use forge_core::ipc::{IpcError, IpcErrorCode, Reply, Request};
 use forge_core::ipc_m8::RuleScope;
 use forge_core::surface::approval::{
     APPROVAL_DECIDED, APPROVAL_EXPIRED, APPROVAL_REQUESTED, AUTO, ApprovalCall, ApprovalId,
-    ApprovalRefusal, ApprovalReply, ApprovalView, allowed_notice, decided, decided_payload,
-    denied_notice, expired_notice, expired_payload, requested_payload, rule_draft, rule_refusal,
-    rule_saved,
+    ApprovalRefusal, ApprovalReply, ApprovalView, FULL_EVERYWHERE, allowed_notice, decided,
+    decided_payload, denied_notice, expired_notice, expired_payload, requested_payload, rule_draft,
+    rule_saved, scope_refusal, stands_for_many,
 };
 use forge_core::surface::plugins::DynamicAction;
 use forge_core::surface::{ActOutcome, ActionSpec, SurfaceError};
@@ -48,11 +48,14 @@ pub(crate) enum AskFor {
     Engine {
         key: String,
         ordinary: bool,
+        forge_files: bool,
     },
     Terminal {
         spec: &'static ActionSpec,
         key: String,
+        exact: Option<String>,
         ordinary: bool,
+        forge_files: bool,
     },
 }
 
@@ -111,6 +114,7 @@ pub(crate) enum LiveAnswer {
 }
 
 struct LiveQuestion {
+    session: SessionId,
     project: ProjectId,
     waiter: oneshot::Sender<LiveAnswer>,
 }
@@ -342,10 +346,10 @@ impl Approvals {
         state.unheard.remove(at).map(|unheard| unheard.text)
     }
 
-    fn rule_refusal(&self, id: ApprovalId) -> Option<String> {
+    fn rule_refusal(&self, id: ApprovalId, scope: RuleScope) -> Option<String> {
         let state = self.lock();
         let ask = &state.pending.get(&id)?.ask;
-        rule_refusal(&ask.view.action)
+        scope_refusal(&ask.view, scope)
             .or_else(|| cross_project_refusal(&ask.view, ask.only_project))
     }
 
@@ -374,13 +378,25 @@ impl Approvals {
     pub(crate) fn hold_question(
         &self,
         question: u64,
+        session: SessionId,
         project: ProjectId,
     ) -> oneshot::Receiver<LiveAnswer> {
         let (waiter, heard) = oneshot::channel();
-        self.lock()
-            .questions
-            .insert(question, LiveQuestion { project, waiter });
+        self.lock().questions.insert(
+            question,
+            LiveQuestion {
+                session,
+                project,
+                waiter,
+            },
+        );
         heard
+    }
+
+    pub(crate) fn live_questions(&self) -> Vec<(SessionId, u64)> {
+        let state = self.lock();
+        let asked = state.questions.iter();
+        asked.map(|(id, live)| (live.session, *id)).collect()
     }
 
     pub(crate) fn answer_question(&self, question: u64, answer: LiveAnswer) -> bool {
@@ -397,6 +413,21 @@ impl Approvals {
             matches!(
                 entry.ask.entry,
                 AskFor::Engine { ordinary: true, .. } | AskFor::Terminal { ordinary: true, .. }
+            )
+        })
+    }
+
+    fn forge_files(&self, id: ApprovalId) -> bool {
+        self.lock().pending.get(&id).is_some_and(|entry| {
+            matches!(
+                entry.ask.entry,
+                AskFor::Engine {
+                    forge_files: true,
+                    ..
+                } | AskFor::Terminal {
+                    forge_files: true,
+                    ..
+                }
             )
         })
     }
@@ -475,6 +506,24 @@ pub(crate) async fn expire_matching(hub: &EventHub, approvals: &Approvals, prefi
     count
 }
 
+pub(crate) async fn set_aside(shared: &Shared, id: ApprovalId) -> bool {
+    let alive = |cap: &McpCap| shared.caps.session(cap).is_some();
+    let Ok((entry, fate)) = shared.approvals.take(id, false, alive) else {
+        return false;
+    };
+    if fate == Fate::Expired {
+        expire(&shared.hub, entry).await;
+        return false;
+    }
+    let (ask, unheard) = entry.answer(Answer::Denied);
+    shared.approvals.keep_unheard(&ask, unheard);
+    let topic = Topic::project(ask.view.project);
+    let mut payload = decided_payload(&ask.view, None);
+    payload["by"] = "alone".into();
+    publish(&shared.hub, topic, APPROVAL_DECIDED, payload).await;
+    true
+}
+
 pub(crate) async fn sweep(hub: &EventHub, approvals: &Approvals, caps: &McpCaps) {
     for entry in approvals.take_dead(|cap| caps.session(cap).is_some()) {
         expire(hub, entry).await;
@@ -524,9 +573,15 @@ fn cross_project_refusal(view: &ApprovalView, asker_project: Option<ProjectId>) 
 }
 
 pub(crate) async fn allow_waiting(shared: &Shared, connection: &ConnectionState, rule: &RuleRow) {
-    for view in shared.approvals.list(Some(rule.project)) {
+    let project = (rule.id.0 > FULL_EVERYWHERE.0).then_some(rule.project);
+    for view in shared.approvals.list(project) {
         let asker = view.asker.session;
         let ordinary = shared.approvals.ordinary(view.id);
+        let step = crate::rules_wire::Step {
+            key: &view.action,
+            exact: view.exact.as_deref(),
+            forge_files: shared.approvals.forge_files(view.id),
+        };
         let covered = async {
             let own = blocking(&shared.store, move |s| {
                 Ok(s.session_row(asker)?.session.project)
@@ -539,7 +594,7 @@ pub(crate) async fn allow_waiting(shared: &Shared, connection: &ConnectionState,
                     Ok(None)
                 };
             }
-            crate::rules_wire::covering(shared, &view.action, rule.project, own, asker).await
+            crate::rules_wire::covering_step(shared, step, view.project, own, asker).await
         };
         match covered.await {
             Ok(Some(found)) if found.action == rule.action => {
@@ -551,13 +606,30 @@ pub(crate) async fn allow_waiting(shared: &Shared, connection: &ConnectionState,
     }
 }
 
-async fn save_rule(shared: &Shared, view: &ApprovalView, scope: RuleScope) -> String {
-    match crate::rules_wire::save(shared, rule_draft(view, scope)).await {
-        Ok(Ok(rule)) => rule_saved(&rule, now_ms()),
-        Ok(Err(refusal)) => format!("the standing rule was not saved: {refusal}"),
+async fn save_rule(
+    shared: &Shared,
+    view: &ApprovalView,
+    scope: RuleScope,
+) -> (String, Option<RuleRow>) {
+    let mut draft = rule_draft(view, scope);
+    let asker = view.asker.session;
+    let home = blocking(&shared.store, move |s| {
+        let home = crate::assistant_wire::home(s)?;
+        Ok(home.filter(|_| matches!(crate::assistant_wire::in_home(s, asker), Ok(true))))
+    })
+    .await;
+    if let Ok(Some(home)) = home {
+        draft.project = home;
+    }
+    match crate::rules_wire::save(shared, draft).await {
+        Ok(Ok(rule)) => (rule_saved(&rule, now_ms()), Some(rule)),
+        Ok(Err(refusal)) => (format!("the standing rule was not saved: {refusal}"), None),
         Err(err) => {
             tracing::warn!(%err, "standing rule could not be saved");
-            format!("the standing rule was not saved: {}", err.message)
+            (
+                format!("the standing rule was not saved: {}", err.message),
+                None,
+            )
         }
     }
 }
@@ -570,8 +642,8 @@ async fn decide(
     rule: Option<RuleScope>,
 ) -> ApprovalReply {
     let rule = rule.filter(|_| allow);
-    if rule.is_some()
-        && let Some(why) = shared.approvals.rule_refusal(id)
+    if let Some(scope) = rule
+        && let Some(why) = shared.approvals.rule_refusal(id, scope)
     {
         return ApprovalReply::Refused(ApprovalRefusal::NoRule { id, why });
     }
@@ -618,13 +690,17 @@ async fn decide(
             let payload = decided_payload(&entry.ask.view, Some(&result));
             let said = allowed_notice(&entry.ask.view, &result);
             let mut reply = decided(&entry.ask.view, Some(&result));
-            if let Some(saved) = saved {
-                reply.text = format!("{saved}\n{}", reply.text);
-            }
+            let many = saved.and_then(|(words, rule)| {
+                reply.text = format!("{words}\n{}", reply.text);
+                rule.filter(|rule| stands_for_many(&rule.action))
+            });
             let (ask, unheard) = entry.answer(Answer::Ran(result));
             shared.approvals.keep_unheard(&ask, unheard);
             publish(&shared.hub, topic, APPROVAL_DECIDED, payload).await;
             notice(&shared.hub, &ask.view, said).await;
+            if let Some(rule) = many {
+                Box::pin(allow_waiting(shared, connection, &rule)).await;
+            }
             ApprovalReply::Decided(reply)
         }
     }

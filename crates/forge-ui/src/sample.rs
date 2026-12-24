@@ -435,6 +435,8 @@ fn sample_approval(
         }),
     };
     ApprovalView {
+        exact: None,
+        guarded: false,
         id: ApprovalId(id),
         project: ProjectId(1),
         who: asker.label(),
@@ -554,6 +556,8 @@ pub fn sample_long_pair_approval() -> forge_core::surface::approval::ApprovalVie
         "up to 6 heads at once",
     ];
     ApprovalView {
+        exact: None,
+        guarded: false,
         id: ApprovalId(7),
         project: ProjectId(1),
         who: asker.label(),

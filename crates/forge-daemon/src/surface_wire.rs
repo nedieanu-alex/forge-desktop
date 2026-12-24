@@ -26,6 +26,7 @@ use forge_core::surface::approval::{
     self, APPROVAL_DECIDED, ApprovalCall, ApprovalId, ApprovalRefusal, ApprovalReply, ApprovalView,
     Asker, FEATURE as APPROVALS_FEATURE,
 };
+use forge_core::surface::careful::HIS_ADMIN;
 use forge_core::surface::catalogue::{input_project, validate_act, validate_read};
 use forge_core::surface::grants::{
     APPROVAL_RULE_ADD, APPROVAL_RULE_REMOVE, FEATURE as PERMISSIONS_FEATURE, GRANT_LEADS_SET,
@@ -38,6 +39,7 @@ use forge_core::surface::plugins::{
     redact_secrets, teach as plugin_teach, unknown_entry,
 };
 use forge_core::surface::projects::{ACTIVITY_CHANGED, PROJECT_ACTIVITY};
+use forge_core::surface::question::{SESSION_ANSWER, SESSION_QUESTION_SKIP};
 use forge_core::surface::remote::{
     APP_WIDE_EVENTS, FEATURE as REMOTE_FEATURE, PEOPLE_ONLY as PEOPLE_ONLY_REMOTE,
     phone_ability_off, phone_approve_off, phone_class, phone_never,
@@ -45,7 +47,9 @@ use forge_core::surface::remote::{
 use forge_core::surface::repo::REPO_DISCARD;
 use forge_core::surface::sessions::{SESSION_INTERRUPT, SESSION_REWIND, SESSION_TURN_ENDED};
 use forge_core::surface::settings::SETTINGS_SET;
-use forge_core::surface::workflows::{PEOPLE_ONLY as PEOPLE_ONLY_WORKFLOWS, WORKFLOW_START};
+use forge_core::surface::workflows::{
+    PEOPLE_ONLY as PEOPLE_ONLY_WORKFLOWS, WORKFLOW_ENABLE, WORKFLOW_START,
+};
 use forge_core::surface::{
     ActOutcome, ActionSpec, BindCtx, Class, EventSpec, Exposure, ReadOutcome, RenderCtx, Schema,
     SchemaViolation, Scope, SurfaceError, SurfaceErrorCode, Target, TargetSession, WaitOutcome,
@@ -56,7 +60,9 @@ use forge_core::{Event, EventSeq, ProjectId, SessionId, Topic, now_ms};
 use forge_store::StoreError;
 use forge_store::WorkflowRecord;
 
+use crate::alone_wire::Gate;
 use crate::approvals::{Answer, Ask, AskFor};
+use crate::his_rules::CAREFUL;
 use crate::hub::blocking;
 use crate::hydra_wire::McpCaps;
 use crate::plugins_wire::PluginsPort;
@@ -72,6 +78,8 @@ pub(crate) enum WorkspaceGrant {
     None,
     Read,
     Write,
+    All,
+    Assistant,
 }
 
 impl WorkspaceGrant {
@@ -88,6 +96,7 @@ impl WorkspaceGrant {
             WorkspaceGrant::None => false,
             WorkspaceGrant::Read => class == Class::Read,
             WorkspaceGrant::Write => matches!(class, Class::Read | Class::Write),
+            WorkspaceGrant::All | WorkspaceGrant::Assistant => class != Class::Admin,
         }
     }
 }
@@ -1143,6 +1152,86 @@ fn reach(
     }
 }
 
+async fn keep_out_of_home(
+    shared: &Shared,
+    caller: &Caller,
+    target: Option<ProjectId>,
+) -> Result<(), SurfaceError> {
+    let own = matches!(
+        caller,
+        Caller::User
+            | Caller::Agent {
+                grant: WorkspaceGrant::Assistant,
+                ..
+            }
+    );
+    let Some(target) = target.filter(|_| !own) else {
+        return Ok(());
+    };
+    let home = blocking(&shared.store, crate::assistant_wire::home)
+        .await
+        .map_err(|err| internal(&err))?;
+    if home == Some(target) {
+        return Err(refuse(
+            SurfaceErrorCode::NotAllowed,
+            "the assistant's own chats are between the person and the assistant, in the Forge window",
+        ));
+    }
+    Ok(())
+}
+
+async fn is_his(shared: &Shared, session: SessionId) -> Result<bool, SurfaceError> {
+    blocking(&shared.store, move |s| {
+        crate::his_rules::master_of(s, session)
+    })
+    .await
+    .map(|master| master.is_some())
+    .map_err(|err| internal(&err))
+}
+
+async fn keep_off_his_chats(
+    shared: &Shared,
+    me: SessionId,
+    named: Option<SessionId>,
+    req: &Request,
+) -> Result<(), SurfaceError> {
+    let mut reached = Vec::new();
+    if let Request::InterruptTurn { .. } = req {
+        reached.extend(named);
+    }
+    if let Target::Session(session) = request_target(req) {
+        reached.push(session);
+    }
+    if let Request::Session {
+        call: SessionCall::Handoff(spec),
+    } = req
+    {
+        reached.extend(spec.to);
+    }
+    reached.retain(|session| *session != me);
+    if reached.is_empty() || is_his(shared, me).await? {
+        return Ok(());
+    }
+    for session in reached {
+        if is_his(shared, session).await? {
+            return Err(SurfaceError {
+                next: Some(
+                    "start a chat of your own with session.create, or leave it to the person"
+                        .to_owned(),
+                ),
+                ..refuse(
+                    SurfaceErrorCode::NotAllowed,
+                    format!(
+                        "session #{} works for the person's assistant with its permissions; other agents may only read it",
+                        session.0
+                    ),
+                )
+            });
+        }
+    }
+    Ok(())
+}
+
 fn only_reads() -> SurfaceError {
     refuse(
         SurfaceErrorCode::NotAllowed,
@@ -1282,7 +1371,7 @@ impl Door {
             (Target::None, _) => self.untargeted(req, prefetched),
             (Target::Project(project), _) => reach(self.own, self.workspace, self.class, project),
             (Target::NewProject, _) => {
-                if self.workspace == WorkspaceGrant::Write {
+                if self.workspace.allows(Class::Write) {
                     Ok(())
                 } else {
                     Err(SurfaceError {
@@ -1473,15 +1562,34 @@ pub(crate) async fn caller(shared: &Shared, cap: Option<&McpCap>) -> Result<Call
     let row = blocking(&shared.store, move |s| s.session_row(session))
         .await
         .map_err(|err| internal(&err))?;
-    let project = row.session.project;
-    let grant = crate::grants_wire::session_grant(shared, session, project)
-        .await
-        .map_err(|err| internal(&err))?;
+    let mut project = row.session.project;
+    let (home, all, open) = blocking(&shared.store, move |s| {
+        let home = crate::assistant_wire::home(s)? == Some(project);
+        let all = crate::rules_wire::full_everywhere(s)?
+            || crate::his_rules::master_of(s, session)?.is_some();
+        let open = if home {
+            crate::assistant_wire::open_project(s)?
+        } else {
+            None
+        };
+        Ok((home, all, open))
+    })
+    .await
+    .map_err(|err| internal(&err))?;
+    let grant = if home {
+        project = open.map_or(project, |open| open.id);
+        WorkspaceGrant::Assistant
+    } else if all {
+        WorkspaceGrant::All
+    } else {
+        let given = crate::grants_wire::session_grant(shared, session, project).await;
+        WorkspaceGrant::of(given.map_err(|err| internal(&err))?)
+    };
     Ok(Caller::Agent {
         session,
         project,
         scope,
-        grant: WorkspaceGrant::of(grant),
+        grant,
     })
 }
 
@@ -1822,7 +1930,7 @@ fn authorize(
             }
             Ok(Grant {
                 project: target.unwrap_or(own),
-                only_project: Some(own),
+                only_project: (workspace != WorkspaceGrant::Assistant).then_some(own),
                 self_served,
                 ask,
             })
@@ -1988,6 +2096,20 @@ async fn act_outcome(
         input_project(input).or(caller.project()).or(person.project),
     )
     .await?;
+    let as_the_person = class == Class::Admin
+        && HIS_ADMIN.contains(&spec.id)
+        && matches!(
+            caller,
+            Caller::Agent {
+                grant: WorkspaceGrant::Assistant,
+                ..
+            }
+        );
+    let class = if as_the_person {
+        Class::External
+    } else {
+        class
+    };
     let fallback = person_session(person, input, spec.scope, &spec.input);
     let session = if class == Class::Admin && caller.session().is_some() {
         None
@@ -2001,6 +2123,10 @@ async fn act_outcome(
         .or(session.as_ref().map(|found| found.row.session.project))
         .or(person.project)
         .or_else(|| whole_app(&caller, spec.id, input));
+    keep_out_of_home(shared, &caller, target).await?;
+    if as_the_person && let Some(found) = &session {
+        his_answer_only(shared, found).await?;
+    }
     let mut grant = authorize(
         &caller,
         class,
@@ -2027,9 +2153,18 @@ async fn act_outcome(
     if matches!(caller, Caller::Agent { .. }) && !grant.ask {
         grant.ask = approval::asks_for(spec.id, input) || asks_by_setting(shared, spec.id).await?;
     }
-    let ctx = bind_ctx(shared, &caller, &grant, session).await?;
+    let mut ctx = bind_ctx(shared, &caller, &grant, session).await?;
+    if as_the_person {
+        ctx.caller = None;
+    }
     let mut typed = (spec.bind)(input, &ctx)?;
     check_target(shared, connection, &caller, class, &grant, &ctx, &typed).await?;
+    if class != Class::Read
+        && let Some(me) = caller.session()
+    {
+        let named = ctx.session.as_ref().map(|found| found.row.session.id);
+        keep_off_his_chats(shared, me, named, &typed).await?;
+    }
     if let (Some(cap), Some(me)) = (cap, caller.session()) {
         count_cross_session(&shared.caps, cap, me, &typed)?;
     }
@@ -2058,8 +2193,16 @@ async fn act_outcome(
             .map_err(|err| internal(&err))?
     {
         let me = *me;
+        if let Pass::Closed = pass {
+            return Err(refuse(
+                SurfaceErrorCode::NotAllowed,
+                crate::permission_wire::FORGE_FILES_CLOSED,
+            ));
+        }
         if let Pass::Ask {
             key,
+            exact,
+            forge_files,
             ordinary,
             notes,
         } = pass
@@ -2070,7 +2213,9 @@ async fn act_outcome(
                 entry: AskFor::Terminal {
                     spec,
                     key,
+                    exact,
                     ordinary,
+                    forge_files,
                 },
                 class: Class::External,
                 input,
@@ -2098,7 +2243,7 @@ async fn act_outcome(
                 rule,
             ),
             Pass::Ruled(rule) => (APPROVED.scope(true, run).await?, Some(rule)),
-            Pass::Ask { .. } => (run.await?, None),
+            Pass::Ask { .. } | Pass::Closed => (run.await?, None),
         };
         if let Some(rule) = &rule {
             crate::rules_wire::announce_use(shared, rule, me).await;
@@ -2180,28 +2325,51 @@ async fn act_outcome(
             ));
         };
         let (me, own) = (*me, *own);
+        let runs_in = match &caller {
+            Caller::Agent {
+                grant: WorkspaceGrant::Assistant,
+                ..
+            } => ProjectId(0),
+            _ => own,
+        };
         let others_busy = shared
             .turns
             .project_busy_except(ctx.project, Some(me))
             .await;
-        runs_once_allowed(&typed, own, ctx.session.as_ref(), others_busy)?;
-        let rule = crate::rules_wire::covering(shared, spec.id, ctx.project, own, me)
+        runs_once_allowed(&typed, runs_in, ctx.session.as_ref(), others_busy)?;
+        let mut rule = crate::rules_wire::covering(shared, spec.id, ctx.project, own, me)
             .await
             .map_err(|err| internal(&err))?;
+        if spec.id == WORKFLOW_ENABLE
+            && rule.as_ref().is_some_and(|rule| rule.action == CAREFUL)
+            && sends_something(shared, ctx.project, input).await?
+        {
+            rule = None;
+        }
+        if as_the_person
+            && matches!(spec.id, SESSION_ANSWER | SESSION_QUESTION_SKIP)
+            && rule.as_ref().is_some_and(|rule| rule.action == CAREFUL)
+            && let Some(found) = &ctx.session
+            && !is_his(shared, found.row.session.id).await?
+        {
+            rule = None;
+        }
+        let print = match &caller {
+            Caller::Agent { .. } if approval::sets_forge_up(spec.id) => {
+                crate::setup_wire::card_print(shared, &typed).await?
+            }
+            _ => None,
+        };
         if let Some(rule) = rule {
-            let reply = APPROVED
-                .scope(
-                    true,
-                    run_typed(
-                        shared,
-                        connection,
-                        Some(me),
-                        typed,
-                        Exposure::Action(spec.id),
-                        spec.id,
-                    ),
-                )
-                .await?;
+            let run = run_typed(
+                shared,
+                connection,
+                (!as_the_person).then_some(me),
+                typed,
+                Exposure::Action(spec.id),
+                spec.id,
+            );
+            let reply = APPROVED.scope(true, CARD.scope(print, run)).await?;
             crate::rules_wire::announce_use(shared, &rule, me).await;
             let render = RenderCtx {
                 now_ms: now_ms(),
@@ -2212,12 +2380,6 @@ async fn act_outcome(
             let outcome = (spec.render)(reply, input, &render)?;
             return Ok(approval::by_rule(&rule, render.now_ms, outcome));
         }
-        let print = match &caller {
-            Caller::Agent { .. } if approval::sets_forge_up(spec.id) => {
-                crate::setup_wire::card_print(shared, &typed).await?
-            }
-            _ => None,
-        };
         let ask = Asking {
             cap,
             me,
@@ -2247,6 +2409,35 @@ async fn act_outcome(
         caller: caller.session(),
     };
     (spec.render)(reply, input, &ctx)
+}
+
+async fn his_answer_only(shared: &Shared, found: &TargetSession) -> Result<(), SurfaceError> {
+    let project = found.row.session.project;
+    let home = blocking(&shared.store, crate::assistant_wire::home)
+        .await
+        .map_err(|err| internal(&err))?;
+    if home != Some(project) {
+        return Ok(());
+    }
+    Err(refuse(
+        SurfaceErrorCode::NotAllowed,
+        "this is your own question; only the person answers it",
+    ))
+}
+
+async fn sends_something(
+    shared: &Shared,
+    project: ProjectId,
+    input: &serde_json::Value,
+) -> Result<bool, SurfaceError> {
+    let named = input.get("workflow").and_then(serde_json::Value::as_str);
+    let Some(slug) = named.and_then(|text| WorkflowSlug::try_from(text).ok()) else {
+        return Ok(true);
+    };
+    let row = blocking(&shared.store, move |s| s.workflow(project, &slug))
+        .await
+        .map_err(|err| internal(&err))?;
+    Ok(row.is_none_or(|row| row.class > Class::Write))
 }
 
 async fn asks_by_setting(shared: &Shared, id: &str) -> Result<bool, SurfaceError> {
@@ -2358,6 +2549,26 @@ async fn ask_person(
     ask: Asking<'_>,
     typed: Request,
 ) -> Result<ActOutcome, SurfaceError> {
+    let mut intent = match &ask.entry {
+        AskFor::Static(spec) => approval::intent(spec, ask.input, ask.ctx),
+        AskFor::Terminal { spec, .. } => {
+            forge_core::surface::terminal::command_intent(spec.id, ask.input)
+        }
+        AskFor::Dynamic(action) => approval::dynamic_intent(action, ask.input),
+        AskFor::Engine { key, .. } => approval::Intent {
+            what: key.clone(),
+            targets: Vec::new(),
+            undo: None,
+        },
+    };
+    let what = intent.what.clone();
+    let gate = crate::alone_wire::gate(shared, ask.me, &what).await;
+    if let Gate::Aside(why) = gate {
+        return Err(SurfaceError {
+            next: Some("go on with the rest".to_owned()),
+            ..refuse(SurfaceErrorCode::NotAllowed, why)
+        });
+    }
     if !shared.approvals.watched() {
         return Err(match &ask.entry {
             AskFor::Static(spec) => approval::no_window(spec),
@@ -2371,24 +2582,20 @@ async fn ask_person(
         });
     }
     let asker = asker(shared, ask.me).await?;
-    let mut intent = match &ask.entry {
-        AskFor::Static(spec) => approval::intent(spec, ask.input, ask.ctx),
-        AskFor::Terminal { spec, .. } => {
-            forge_core::surface::terminal::command_intent(spec.id, ask.input)
-        }
-        AskFor::Dynamic(action) => approval::dynamic_intent(action, ask.input),
-        AskFor::Engine { key, .. } => approval::Intent {
-            what: key.clone(),
-            targets: Vec::new(),
-            undo: None,
-        },
-    };
     intent.targets.extend(ask.notes);
     let project = ask.ctx.project;
     let (class, entry) = (ask.class, ask.entry.clone());
+    let (exact, guarded) = match &entry {
+        AskFor::Terminal {
+            exact, forge_files, ..
+        } => (exact.clone(), *forge_files),
+        _ => (None, false),
+    };
     crate::approvals::sweep(&shared.hub, &shared.approvals, &shared.caps).await;
     let opened = shared.approvals.open_capped(|id| Ask {
-        view: ApprovalView::for_entry(id, project, asker, entry.id(), class, intent, now_ms()),
+        view: ApprovalView::for_entry(id, project, asker, entry.id(), class, intent, now_ms())
+            .exactly(exact)
+            .guarding(guarded),
         cap: ask.cap.clone(),
         entry,
         input: ask.input.clone(),
@@ -2403,6 +2610,9 @@ async fn ask_person(
         ..refuse(SurfaceErrorCode::Busy, format!("{why}; nothing was asked"))
     })?;
     crate::approvals::requested(&shared.hub, &view).await;
+    if let Gate::Watched = gate {
+        crate::alone_wire::watch_card(shared, ask.me, view.id, what);
+    }
     crate::approvals::sweep(&shared.hub, &shared.approvals, &shared.caps).await;
     let answer = match tokio::time::timeout(shared.approval_wait, &mut answer).await {
         Ok(answer) => answer,
@@ -2465,7 +2675,7 @@ pub(crate) async fn run_approved(
                 run_typed(
                     shared,
                     connection,
-                    Some(me),
+                    (spec.class != Class::Admin).then_some(me),
                     ask.typed.clone(),
                     Exposure::Action(spec.id),
                     spec.id,
@@ -2516,6 +2726,7 @@ async fn read_outcome(
         .or(session.as_ref().map(|found| found.row.session.project))
         .or(person.project)
         .or_else(|| whole_app(&caller, spec.id, params));
+    keep_out_of_home(shared, &caller, target).await?;
     let grant = authorize(&caller, Class::Read, spec.scope, target, false, || {
         if spec.params.props.iter().any(|prop| prop.name == "session") {
             missing_session(spec.id, &spec.params, "forge_read")
@@ -2736,7 +2947,14 @@ async fn wait_outcome(
             .map(|topic| cat.event(topic))
             .collect::<Result<_, _>>()?
     };
-    let own = caller.project();
+    let everywhere = matches!(
+        caller,
+        Caller::Agent {
+            grant: WorkspaceGrant::Assistant,
+            ..
+        }
+    );
+    let own = caller.project().filter(|_| !everywhere);
     let workspace = reads_workspace(&caller);
     if let Some(session) = session {
         let project = session_project(shared, session)

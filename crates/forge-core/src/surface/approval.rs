@@ -56,6 +56,10 @@ pub const RULE_USED: &str = "rule.used";
 pub const RULE_CHANGED: &str = "rule.changed";
 pub const EVERYTHING: &str = "everything";
 pub const AUTO: &str = "auto";
+pub const FULL: &str = "full";
+pub const FULL_WORDS: &str = "Full control";
+pub const FULL_EVERYWHERE: RuleId = RuleId(0);
+pub const HIS_PERMISSIONS: RuleId = RuleId(-1);
 
 pub const EXPOSE_LIST: Exposure = Exposure::Resource(APPROVALS);
 pub const EXPOSE_DECIDE: Exposure = Exposure::NotForAgents(NotForAgents::PeopleOnly);
@@ -131,6 +135,10 @@ pub struct ApprovalView {
     pub asker: Asker,
     pub who: String,
     pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exact: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guarded: bool,
     pub class: Class,
     pub intent: Intent,
     pub waits: String,
@@ -165,10 +173,24 @@ impl ApprovalView {
             waits: format!("waits until {}'s turn ends", asker.short()),
             asker,
             action: action.to_owned(),
+            exact: None,
+            guarded: false,
             class,
             intent,
             created_ms,
         }
+    }
+
+    pub fn guarding(self, guarded: bool) -> Self {
+        ApprovalView { guarded, ..self }
+    }
+
+    pub fn exactly(self, exact: Option<String>) -> Self {
+        ApprovalView { exact, ..self }
+    }
+
+    pub fn rule_action(&self) -> &str {
+        self.exact.as_deref().unwrap_or(&self.action)
     }
 
     fn undo_line(&self) -> &str {
@@ -329,12 +351,13 @@ pub fn sets_forge_up(id: &str) -> bool {
     asks_always(id) || ASKS_FOR_YOURS.contains(&id) || SETUP_ASKS.contains(&id)
 }
 const NEVER_RULED_FAMILIES: &[&str] = &["approval", "vault", "grant"];
+const NEVER_FULL_FAMILIES: &[&str] = &["approval", "vault", "grant", "remote"];
 
 const RULE_ACTION: Prop = Prop {
     name: "action",
     ty: Ty::Str { max_len: 64 },
     required: true,
-    help: "the action id the rule allows without asking, e.g. session.delete, everything, or auto for ordinary project work in one session",
+    help: "the action id the rule allows without asking, e.g. session.delete, everything, full, or auto for ordinary project work in one session",
 };
 
 const RULE_ROLE: Prop = Prop {
@@ -731,7 +754,7 @@ pub fn asks(spec: &ActionSpec) -> bool {
 }
 
 pub fn stands_for_many(action: &str) -> bool {
-    matches!(action, EVERYTHING | AUTO)
+    matches!(action, EVERYTHING | AUTO | FULL)
 }
 
 pub fn everything_covers(action: &str) -> bool {
@@ -739,6 +762,26 @@ pub fn everything_covers(action: &str) -> bool {
         return !super::engine_permission::is_own_tool(action);
     }
     !stands_for_many(action) && rule_refusal(action).is_none()
+}
+
+pub fn full_covers(action: &str) -> bool {
+    if super::engine_permission::is_engine_action(action) {
+        return !super::engine_permission::is_own_tool(action);
+    }
+    if stands_for_many(action) {
+        return false;
+    }
+    if is_dynamic_id(action) {
+        return true;
+    }
+    catalogue()
+        .action(action)
+        .is_ok_and(|spec| spec.class != Class::Admin && !in_family(spec.id, NEVER_FULL_FAMILIES))
+}
+
+fn in_family(id: &str, families: &[&str]) -> bool {
+    let family = id.split('.').next().unwrap_or(id);
+    families.contains(&family.trim_end_matches('s'))
 }
 
 pub fn rule_refusal(action: &str) -> Option<String> {
@@ -780,18 +823,13 @@ pub fn rule_refusal(action: &str) -> Option<String> {
             spec.id
         ));
     }
-    let family = spec.id.split('.').next().unwrap_or(spec.id);
     if spec.id == PLANNER_CARD_BRIEF {
         return Some(format!(
             "`{}` changes what a task asks for, so it asks every time and no rule covers it",
             spec.id
         ));
     }
-    if NEVER_RULED.contains(&spec.id)
-        || NEVER_RULED_FAMILIES
-            .iter()
-            .any(|never| family.trim_end_matches('s') == *never)
-    {
+    if NEVER_RULED.contains(&spec.id) || in_family(spec.id, NEVER_RULED_FAMILIES) {
         return Some(format!(
             "`{}` changes settings, permissions, rules or the Vault, which a rule never covers",
             spec.id
@@ -806,12 +844,44 @@ pub fn rule_refusal(action: &str) -> Option<String> {
     None
 }
 
+pub fn scope_refusal(view: &ApprovalView, scope: RuleScope) -> Option<String> {
+    match scope {
+        RuleScope::Session | RuleScope::Project => rule_refusal(view.rule_action()),
+        RuleScope::FullSession | RuleScope::FullProject if view.guarded => {
+            Some("this names Forge's own files, which stay closed under Full control".to_owned())
+        }
+        RuleScope::FullSession | RuleScope::FullProject => (!full_covers(&view.action))
+            .then(|| format!("`{}` asks every time, also under Full control", view.action)),
+    }
+}
+
+pub fn rule_scopes(view: &ApprovalView) -> Vec<RuleScope> {
+    [
+        RuleScope::Session,
+        RuleScope::Project,
+        RuleScope::FullSession,
+        RuleScope::FullProject,
+    ]
+    .into_iter()
+    .filter(|scope| scope_refusal(view, *scope).is_none())
+    .collect()
+}
+
 pub fn rule_draft(view: &ApprovalView, scope: RuleScope) -> RuleDraft {
+    let full = matches!(scope, RuleScope::FullSession | RuleScope::FullProject);
+    let session = matches!(scope, RuleScope::Session | RuleScope::FullSession);
+    let action = if full { FULL } else { view.rule_action() };
     RuleDraft {
-        action: view.action.clone(),
+        action: action.to_owned(),
         project: view.project,
         role: None,
-        session: (scope == RuleScope::Session).then_some(view.asker.session),
+        session: session.then_some(
+            view.asker
+                .head
+                .as_ref()
+                .filter(|_| full)
+                .map_or(view.asker.session, |head| head.lead),
+        ),
         days: None,
     }
 }
@@ -830,7 +900,18 @@ fn left(ms: UnixMs) -> String {
 }
 
 pub fn rule_words(rule: &RuleRow, now_ms: UnixMs) -> String {
-    let mut words = format!("`{}` in project {}", rule.action, rule.project.0);
+    let what = match super::engine_permission::exact_command(&rule.action) {
+        _ if rule.action == FULL => FULL_WORDS.to_owned(),
+        Some(command) => format!("exactly `{}`", cut(command, WHAT_CHARS)),
+        None => format!("`{}`", rule.action),
+    };
+    if rule.id == HIS_PERMISSIONS {
+        return "the assistant's own permissions".to_owned();
+    }
+    if rule.id == FULL_EVERYWHERE {
+        return format!("{what} in all of Forge · until the user turns it off");
+    }
+    let mut words = format!("{what} in project {}", rule.project.0);
     if let Some(role) = &rule.role {
         words.push_str(&format!(" · role {}", role.as_str()));
     }

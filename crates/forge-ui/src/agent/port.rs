@@ -36,7 +36,7 @@ use forge_core::ipc_repo::{
 };
 use forge_core::ipc_seo::{SeoCall, SeoRefusal, SeoReply, SiteId, SiteRow, SiteView};
 use forge_core::ipc_session::{
-    ASSISTANT_TITLE, AssistantView, HandoffSpec, SessionCall, SessionLink,
+    ASSISTANT_TITLE, AssistantView, HandoffSpec, SessionCall, SessionLink, SessionReply,
 };
 use forge_core::ipc_term::{TermId, TermInfo, TermSize, TermSpec};
 use forge_core::ipc_workflow::{
@@ -47,6 +47,7 @@ use forge_core::surface::approval::{
     ApprovalCall, ApprovalRefusal, ApprovalReply, ApprovalView, decided,
 };
 use forge_core::views_m8::VaultRow;
+use forge_core::voice_pack::{TalkState, VoicePackCall, VoicePackView};
 use forge_core::{Event, Project, ProjectId, Session, SessionId, now_ms};
 
 use crate::settings::plugins::pending_keys;
@@ -102,6 +103,7 @@ pub enum PortOperation {
     View,
     SessionLinks,
     Assistant,
+    AssistantCall,
     Act,
     Approval,
     Read,
@@ -115,6 +117,7 @@ pub enum PortOperation {
     Remote,
     Health,
     Pc,
+    VoicePack,
 }
 
 impl PortOperation {
@@ -267,6 +270,12 @@ pub enum PortOutcome {
     Assistant {
         project: ProjectId,
         view: AssistantView,
+    },
+    AssistantReply {
+        reply: Box<SessionReply>,
+    },
+    VoicePack {
+        view: VoicePackView,
     },
     Acted {
         action: String,
@@ -474,6 +483,7 @@ pub trait AgentPort: Send + 'static {
     fn list_sessions(&mut self, project: ProjectId) -> PortCommandId;
     fn create_session(&mut self, project: ProjectId) -> PortCommandId;
     fn start_turn(&mut self, start: StartTurn) -> PortCommandId;
+    fn start_spoken_turn(&mut self, start: StartTurn) -> PortCommandId;
     fn interrupt_turn(&mut self, turn: TurnId) -> PortCommandId;
     fn rewind(&mut self, session: SessionId, checkpoint: u32) -> PortCommandId;
     fn goal(&mut self, session: SessionId, call: SessionCall) -> PortCommandId;
@@ -554,6 +564,9 @@ pub trait AgentPort: Send + 'static {
     fn session_links(&mut self, session: SessionId) -> PortCommandId;
     fn assistant(&mut self, project: ProjectId) -> PortCommandId;
     fn assistant_open(&mut self, project: ProjectId) -> PortCommandId;
+    fn assistant_call(&mut self, call: SessionCall) -> PortCommandId;
+    fn voice_pack(&mut self, call: VoicePackCall) -> PortCommandId;
+    fn talking(&mut self, talk: TalkState);
 
     fn act(
         &mut self,
@@ -622,9 +635,15 @@ struct FakeLogInner {
     goal_calls: Vec<(SessionId, SessionCall)>,
     question_calls: Vec<(SessionId, SessionCall)>,
     assistant: AssistantView,
+    assistant_notes: String,
+    transcripts: std::collections::HashMap<SessionId, Vec<Event>>,
     assistant_calls: Vec<SessionCall>,
     handoffs: Vec<HandoffSpec>,
     turns: Vec<StartTurn>,
+    spoken: Vec<String>,
+    voice_calls: Vec<VoicePackCall>,
+    voice_pack: VoicePackView,
+    talking: Vec<TalkState>,
     session_patches: Vec<(SessionId, SessionPatch)>,
     agent_calls: Vec<FakeAgentCall>,
     acts: Vec<(String, serde_json::Value)>,
@@ -819,8 +838,32 @@ impl FakeLog {
         self.with(|inner| inner.handoffs.clone())
     }
 
+    pub fn set_voice_pack(&self, view: VoicePackView) {
+        self.with(|inner| inner.voice_pack = view);
+    }
+
+    pub fn voice_calls(&self) -> Vec<VoicePackCall> {
+        self.with(|inner| inner.voice_calls.clone())
+    }
+
+    pub fn talking(&self) -> Vec<TalkState> {
+        self.with(|inner| inner.talking.clone())
+    }
+
+    pub fn spoken(&self) -> Vec<String> {
+        self.with(|inner| inner.spoken.clone())
+    }
+
     pub fn set_assistant(&self, view: AssistantView) {
         self.with(|inner| inner.assistant = view);
+    }
+
+    pub fn set_transcript(&self, session: SessionId, events: Vec<Event>) {
+        self.with(|inner| inner.transcripts.insert(session, events));
+    }
+
+    pub fn set_assistant_notes(&self, text: &str) {
+        self.with(|inner| text.clone_into(&mut inner.assistant_notes));
     }
 
     pub fn assistant_calls(&self) -> Vec<SessionCall> {
@@ -1296,6 +1339,8 @@ fn set_keys(row: &mut PluginRow, keys: &[String], state: GrantState) {
         }
     }
 }
+
+pub const HIS_HOME: ProjectId = ProjectId(900);
 
 /// In-memory port for headless tests and screenshots. It completes commands by queueing
 /// their outcomes, so tests exercise the same drain path as the real daemon link.
@@ -1964,6 +2009,22 @@ fn default_repo_outcome(request: &RepoRequest) -> RepoOutcome {
     }
 }
 
+fn his_row(id: SessionId) -> SessionRow {
+    let now = now_ms();
+    SessionRow {
+        session: Session {
+            id,
+            project: HIS_HOME,
+            title: ASSISTANT_TITLE.to_owned(),
+            created_at_ms: now,
+        },
+        status: SessionStatus::Idle,
+        last_active_ms: now,
+        checkpoint: None,
+        settings: SessionSettings::default(),
+    }
+}
+
 impl AgentPort for FakePort {
     fn list_projects(&mut self) -> PortCommandId {
         if self.project_list_failures > 0 {
@@ -2067,6 +2128,24 @@ impl AgentPort for FakePort {
         self.next_turn += 1;
         let turn = TurnId(self.next_turn);
         self.issue(PortOperation::StartTurn, PortOutcome::TurnStarted { turn })
+    }
+
+    fn start_spoken_turn(&mut self, start: StartTurn) -> PortCommandId {
+        self.log
+            .with(|inner| inner.spoken.push(start.prompt.clone()));
+        self.start_turn(start)
+    }
+
+    fn voice_pack(&mut self, call: VoicePackCall) -> PortCommandId {
+        let view = self.log.with(|inner| {
+            inner.voice_calls.push(call);
+            inner.voice_pack.clone()
+        });
+        self.issue(PortOperation::VoicePack, PortOutcome::VoicePack { view })
+    }
+
+    fn talking(&mut self, talk: TalkState) {
+        self.log.with(|inner| inner.talking.push(talk));
     }
 
     fn load_last_project(&mut self) -> PortCommandId {
@@ -2416,12 +2495,13 @@ impl AgentPort for FakePort {
     }
 
     fn load_transcript(&mut self, session: SessionId) -> PortCommandId {
+        let events = self
+            .log
+            .with(|inner| inner.transcripts.get(&session).cloned())
+            .unwrap_or_default();
         self.issue(
             PortOperation::LoadTranscript,
-            PortOutcome::TranscriptLoaded {
-                session,
-                events: Vec::new(),
-            },
+            PortOutcome::TranscriptLoaded { session, events },
         )
     }
 
@@ -2627,9 +2707,46 @@ impl AgentPort for FakePort {
                 .push(SessionCall::Assistant { project });
             inner.assistant.clone()
         });
+        let mut view = view;
+        if let Some(session) = view.session.filter(|_| view.row.is_none()) {
+            let mut known = self.sessions.iter();
+            let row = known.find(|row| row.session.id == session).cloned();
+            view.row = Some(Box::new(row.unwrap_or_else(|| his_row(session))));
+        }
         self.issue(
             PortOperation::Assistant,
             PortOutcome::Assistant { project, view },
+        )
+    }
+
+    fn assistant_call(&mut self, call: SessionCall) -> PortCommandId {
+        let reply = self.log.with(|inner| {
+            inner.assistant_calls.push(call.clone());
+            match call {
+                SessionCall::AssistantSaveNotes { was, .. } if was != inner.assistant_notes => {
+                    Err("he changed them in the meantime".to_owned())
+                }
+                SessionCall::AssistantSaveNotes { text, .. } => {
+                    inner.assistant_notes = text;
+                    Ok(SessionReply::AssistantNotes {
+                        text: inner.assistant_notes.clone(),
+                    })
+                }
+                SessionCall::AssistantNotes => Ok(SessionReply::AssistantNotes {
+                    text: inner.assistant_notes.clone(),
+                }),
+                SessionCall::AssistantAlone { .. } | SessionCall::AssistantReportSeen { .. } => {
+                    Ok(SessionReply::AssistantAlone(inner.assistant.alone.clone()))
+                }
+                SessionCall::StopAll => Ok(SessionReply::StoppedAll { count: 2 }),
+                other => Err(format!("not a call of his screen: {other:?}")),
+            }
+        });
+        self.issue_result(
+            PortOperation::AssistantCall,
+            reply.map(|reply| PortOutcome::AssistantReply {
+                reply: Box::new(reply),
+            }),
         )
     }
 
@@ -2650,19 +2767,7 @@ impl AgentPort for FakePort {
             .cloned();
         let session = found.unwrap_or_else(|| {
             let id = known.unwrap_or(SessionId(self.sessions.len() as i64 + 1));
-            let now = now_ms();
-            let row = SessionRow {
-                session: Session {
-                    id,
-                    project,
-                    title: ASSISTANT_TITLE.to_owned(),
-                    created_at_ms: now,
-                },
-                status: SessionStatus::Idle,
-                last_active_ms: now,
-                checkpoint: None,
-                settings: SessionSettings::default(),
-            };
+            let row = his_row(id);
             self.sessions.push(row.clone());
             row
         });

@@ -1,22 +1,30 @@
 use egui::{Rect, UiBuilder};
 use forge_core::agent::SessionRow;
+use forge_core::alone::ALONE_CHANGED;
 use forge_core::ipc_activity::ACTIVITY_EVENT;
 use forge_core::ipc_session::assistant_settings;
-use forge_core::settings::{ASSISTANT_VOICE, ASSISTANT_VOICE_NAME, ASSISTANT_VOICE_RATE};
+use forge_core::settings::{
+    ASSISTANT_PERMISSIONS, ASSISTANT_VOICE, ASSISTANT_VOICE_NAME, ASSISTANT_VOICE_RATE,
+};
+use forge_core::surface::approval::{ApprovalId, ApprovalView};
 use forge_core::surface::catalogue;
 use forge_core::surface::pc::used_app;
+use forge_core::voice_pack::{TalkState, VOICE_PACK_CHANGED, VoicePackView};
 use forge_voice::Speaker;
 
+use super::talk::{Asking, Talking, Wish};
 use super::*;
 use crate::agent::state::{SessionUi, TranscriptLoad};
-use crate::agent::{PortCommandId, PortOutcome};
-use crate::appearance_toast::restore_input;
+use crate::agent::{PortCommandId, PortConnection, PortOperation, PortOutcome};
+use crate::assistant::card_words;
 use crate::assistant::shape::Place;
+use crate::assistant::talk_view::{self, TalkAction};
 use crate::assistant::view::{
-    self, HeaderAction, Needs, Plan, Stage, WorkSnapshot, WorkState, failure_words,
+    self, HeaderAction, Needs, Plan, Showing, Stage, WorkPlace, WorkSnapshot, WorkState,
+    failure_words,
 };
-use crate::assistant::{self, AssistantState, Mood, MoodFacts, SpeakerMaker, VoicePrefs, mood};
-use crate::composer::Host;
+use crate::assistant::{AssistantState, Mood, MoodFacts, SpeakerMaker, VoicePrefs, mood};
+use crate::composer::allow::His;
 use crate::transcript::tool_kind::short_name;
 use crate::transcript::tool_label::tool_label;
 use crate::transcript::{Block, HeadsEnv, TranscriptAction};
@@ -24,6 +32,7 @@ use crate::transcript::{Block, HeadsEnv, TranscriptAction};
 const FADE_SECONDS: f64 = 0.2;
 const OLD_SESSION_MS: i64 = 60_000;
 const SAMPLE_SECONDS: f64 = 86_400.0;
+const SHOW_WAIT: Duration = Duration::from_secs(20);
 const ANSWER: &str = "Waiting for your answer";
 
 struct Kept {
@@ -34,14 +43,22 @@ struct Kept {
 #[derive(Default)]
 pub(super) struct AssistantScreen {
     pub(super) state: AssistantState,
+    pub(super) talk: Talking,
     kept: Option<Kept>,
     draft: DraftSession,
-    opening: Option<PortCommandId>,
+    pub(super) opening: Option<PortCommandId>,
     leaving: Option<(Rect, Place, f64)>,
     shown: Option<(Rect, Place)>,
     by_agent: bool,
     was_stopped: bool,
     exchange_height: f32,
+    whole: bool,
+    pub(super) hidden: bool,
+    last_asked: Option<usize>,
+    pub(super) call: Option<PortCommandId>,
+    pub(super) notes: Option<PortCommandId>,
+    pub(super) report_said: Option<i64>,
+    pub(super) then_show: Option<(ProjectId, SessionId, Instant)>,
 }
 
 impl Shell {
@@ -87,11 +104,51 @@ impl Shell {
         }
     }
 
+    pub(super) fn keep_assistant_near(&mut self) {
+        let open = self.state.project.as_ref().map(|project| project.id);
+        self.assistant.state.follow(open);
+        let Some((project, session, asked)) = self.assistant.then_show else {
+            return;
+        };
+        if asked.elapsed() > SHOW_WAIT {
+            self.assistant.then_show = None;
+        } else if open == Some(project)
+            && self
+                .state
+                .sessions
+                .iter()
+                .any(|row| row.session.id == session)
+        {
+            self.assistant.then_show = None;
+            self.show_session(session);
+        }
+    }
+
+    fn hold_his_row(&mut self, row: Option<SessionRow>) {
+        let before = self.state.guest.as_ref().map(|row| row.session.id);
+        let now = row.as_ref().map(|row| row.session.id);
+        if before == now && row.is_some() {
+            self.state.guest = row;
+            return;
+        }
+        if row.is_none() && before == self.assistant.state.session() {
+            return;
+        }
+        let old = before.and_then(|session| self.state.session_ui.remove(&session));
+        self.state.guest = row;
+        if let Some(old) = old {
+            let draft = self.assistants_draft_mut();
+            if !crate::composer::draft_has_content(&draft.ui) {
+                draft.ui.draft = old.draft;
+                draft.ui.attachments = old.attachments;
+            }
+        }
+    }
+
     fn enter_assistant(&mut self, ctx: &egui::Context) {
         let by_agent = std::mem::take(&mut self.assistant.by_agent);
-        let project = self.state.project.as_ref().map(|project| project.id);
-        self.assistant.state.bind(project);
-        self.assistant.state.mark_stale();
+        self.read_voice_pack();
+        self.assistant.state.want();
         self.assistant.state.voice.open();
         self.assistant.state.shape.enter();
         self.assistant.state.opened_at = Some(ctx.input(|input| input.time));
@@ -114,21 +171,23 @@ impl Shell {
         let Some(kept) = self.assistant.kept.take() else {
             return;
         };
-        self.assistant.state.voice.leave();
+        self.close_talk_page();
+        if !self.assistant.talk.chat.live() {
+            self.assistant.state.voice.leave();
+        }
         let mut draft = std::mem::replace(&mut self.draft, kept.draft);
-        let project = self.state.project.as_ref().map(|project| project.id);
-        match (draft.creating.take(), project) {
-            (Some(creating), Some(project)) => {
+        match draft.creating.take() {
+            Some(creating) => {
                 self.inflight_drafts.insert(
                     creating,
                     InflightDraft {
                         draft,
-                        project,
+                        project: self.assistant.state.open_project(),
                         assistant: true,
                     },
                 );
             }
-            _ => self.assistant.draft = draft,
+            None => self.assistant.draft = draft,
         }
         if self.state.selected == self.assistant.state.session() {
             self.state.selected = kept.selected;
@@ -182,8 +241,24 @@ impl Shell {
         }
     }
 
-    pub(super) fn take_assistant_draft(&mut self) -> DraftSession {
-        std::mem::take(&mut self.assistant.draft)
+    pub(super) fn his_unsent(&self) -> (String, Vec<PathBuf>) {
+        let draft = &self.assistants_draft().ui;
+        let mut text = Vec::new();
+        let mut files = Vec::new();
+        if let Some(chat) = self.assistant_chat() {
+            for message in chat.queue.messages() {
+                text.push(message.prompt.as_str());
+                files.extend(message.attachments.iter().cloned());
+            }
+            if !chat.sending {
+                text.push(&chat.draft);
+                files.extend(chat.attachments.iter().cloned());
+            }
+        }
+        text.push(&draft.draft);
+        files.extend(draft.attachments.iter().cloned());
+        text.retain(|text| !text.trim().is_empty());
+        (text.join("\n\n"), files)
     }
 
     fn assistant_chat(&self) -> Option<&SessionUi> {
@@ -192,6 +267,10 @@ impl Shell {
     }
 
     pub(super) fn show_session(&mut self, session: SessionId) {
+        if self.assistant.state.session() == Some(session) {
+            self.open_assistant();
+            return;
+        }
         match &mut self.assistant.kept {
             Some(kept) => kept.selected = Some(session),
             None => self.state.selected = Some(session),
@@ -204,11 +283,13 @@ impl Shell {
     }
 
     pub(super) fn open_assistant_session(&mut self) {
-        if let (Some(port), Some(project)) = (&mut self.port, &self.state.project) {
-            let command = port.assistant_open(project.id);
+        if let Some(port) = &mut self.port {
+            let command = port.assistant_open(self.assistant.state.open_project());
             self.assistant.opening = Some(command);
             self.draft.creating = Some(command);
             self.assistant.state.voice.engage();
+            let text = self.draft.ui.draft.clone();
+            self.assistant_typed(&text);
         }
     }
 
@@ -220,6 +301,9 @@ impl Shell {
     pub(super) fn assistant_composed(&mut self, session: SessionId, output: &ComposerOutput) {
         if output.send || output.queue {
             self.assistant_sent(session);
+            let chat = self.state.session_ui.get(&session);
+            let text = chat.map_or_else(String::new, |chat| chat.draft.clone());
+            self.assistant_typed(&text);
         }
         let Some(chat) = self.state.session_ui.get(&session) else {
             return;
@@ -253,32 +337,69 @@ impl Shell {
         event: &PortEvent,
         before: Option<SessionId>,
     ) {
+        if let PortEvent::Command {
+            id,
+            operation: PortOperation::AssistantCall,
+            result,
+        } = event
+        {
+            self.on_his_reply(*id, result);
+            return;
+        }
         match event {
+            PortEvent::Connection(PortConnection::Connected { .. }) => {
+                self.assistant.talk.reported = TalkState::Off;
+                self.assistant.state.want();
+                if self.assistant.talk.chat.live() || self.route == Route::Assistant {
+                    self.read_voice_pack();
+                }
+            }
+            PortEvent::Daemon(daemon) if daemon.kind == VOICE_PACK_CHANGED => {
+                match serde_json::from_value::<VoicePackView>(daemon.payload.clone()) {
+                    Ok(view) => self.on_voice_pack(view),
+                    Err(err) => tracing::warn!(%err, "the voice download state was not read"),
+                }
+            }
             PortEvent::Daemon(daemon)
-                if daemon.kind == ACTIVITY_EVENT || daemon.kind.starts_with("session.") =>
+                if daemon.kind == ACTIVITY_EVENT
+                    || daemon.kind == ALONE_CHANGED
+                    || daemon.kind.starts_with("session.") =>
             {
                 self.assistant.state.mark_stale();
             }
-            PortEvent::Command { id, result, .. } => match result {
-                Ok(PortOutcome::Assistant { project, view }) => {
+            PortEvent::Command {
+                id,
+                operation,
+                result,
+            } => match result {
+                Ok(PortOutcome::Assistant { view, .. }) => {
                     let now = ctx.input(|input| input.time);
-                    for line in self.assistant.state.apply(*id, *project, view.clone()) {
+                    let ended = self.assistant.state.apply(*id, view.clone());
+                    self.hold_his_row(view.row.as_deref().cloned());
+                    self.note_his_chats();
+                    if self.assistant.talk.chat.live() {
+                        self.say_report();
+                    }
+                    for line in ended {
                         self.assistant.state.set_note(line.clone(), now);
-                        self.assistant.state.voice.announce(line);
+                        self.tell_ended(line);
                     }
                 }
                 Ok(PortOutcome::SessionCreated { session })
                     if self.assistant.opening == Some(*id) =>
                 {
                     self.assistant.opening = None;
-                    let open = self.state.project.as_ref().map(|project| project.id);
-                    if open != Some(session.session.project) {
-                        return;
-                    }
                     let created = session.session.id;
                     self.assistant.state.opened(created);
-                    if now_ms() - session.session.created_at_ms > OLD_SESSION_MS {
-                        self.state.ui_for(created).transcript_load = TranscriptLoad::Unrequested;
+                    self.hold_his_row(Some(session.clone()));
+                    self.note_his_chats();
+                    let fresh = now_ms() - session.session.created_at_ms <= OLD_SESSION_MS;
+                    let chat = self.state.ui_for(created);
+                    if fresh && chat.transcript_load == TranscriptLoad::Unrequested {
+                        chat.transcript_load = TranscriptLoad::Loaded;
+                    }
+                    if self.route == Route::Assistant {
+                        self.state.focus_composer = true;
                     }
                     if self.route != Route::Assistant {
                         self.state.selected = before;
@@ -290,10 +411,15 @@ impl Shell {
                 {
                     self.assistant.state.forget_session();
                 }
-                Err(_) => {
+                Ok(PortOutcome::VoicePack { view }) => self.on_voice_pack(view.clone()),
+                Err(why) => {
+                    if *operation == PortOperation::VoicePack {
+                        self.on_voice_pack_refused(why);
+                    }
                     self.assistant.state.read_failed(*id);
                     if self.assistant.opening == Some(*id) {
                         self.assistant.opening = None;
+                        self.spoken_lost();
                     }
                 }
                 _ => {}
@@ -306,6 +432,10 @@ impl Shell {
         let mut prefs = self.assistant.state.voice.prefs().clone();
         let default = VoicePrefs::default();
         match key {
+            ASSISTANT_PERMISSIONS => {
+                self.state.approvals.allow.his = His::of(value.as_str().unwrap_or_default());
+                return;
+            }
             ASSISTANT_VOICE => prefs.on = value.as_bool().unwrap_or(default.on),
             ASSISTANT_VOICE_NAME => {
                 prefs.name = value
@@ -319,9 +449,31 @@ impl Shell {
                     .and_then(|rate| u16::try_from(rate).ok())
                     .unwrap_or(default.rate_pct);
             }
-            _ => return,
+            _ => {
+                self.talk_pref(key, value);
+                return;
+            }
         }
         self.assistant.state.voice.set_prefs(prefs);
+    }
+
+    pub(super) fn note_his_chats(&mut self) {
+        let state = &self.assistant.state;
+        let draft = (self.route == Route::Assistant).then_some(SessionId(0));
+        let chats = &mut self.state.approvals.allow.his_chats;
+        chats.clear();
+        chats.extend(state.session());
+        chats.extend(draft);
+        chats.extend(state.work().iter().map(|work| work.session));
+        chats.extend(state.chats());
+    }
+
+    pub(super) fn choose_his(&mut self, his: His) {
+        self.state.approvals.allow.his = his;
+        self.save_settings(vec![(
+            ASSISTANT_PERMISSIONS,
+            serde_json::json!(his.value()),
+        )]);
     }
 
     fn save_voice(&mut self, prefs: VoicePrefs) {
@@ -337,27 +489,21 @@ impl Shell {
         if prefs.rate_pct != before.rate_pct {
             changed.push((ASSISTANT_VOICE_RATE, serde_json::json!(prefs.rate_pct)));
         }
-        let person = self.person_target();
-        if let Some(port) = &mut self.port {
-            for (key, value) in changed {
-                port.act("settings.set", restore_input(key, Some(&value)), person);
-            }
-        }
+        self.save_settings(changed);
     }
 
     pub(super) fn pump_assistant(&mut self, ctx: &egui::Context) {
-        if self.route != Route::Assistant || self.sample_mode {
+        let live = self.assistant.talk.chat.live();
+        let looking = self.route == Route::Assistant || live || self.assistant.state.wanted();
+        if !looking || self.sample_mode {
             return;
         }
-        let Some(project) = self.state.project.as_ref().map(|project| project.id) else {
-            return;
-        };
         let now = Instant::now();
         match self.assistant.state.read_due(now) {
             Some(Duration::ZERO) => {
                 if let Some(port) = &mut self.port {
-                    let command = port.assistant(project);
-                    self.assistant.state.track_read(project, command, now);
+                    let command = port.assistant(self.assistant.state.open_project());
+                    self.assistant.state.track_read(command, now);
                 }
             }
             Some(wait) => ctx.request_repaint_after(wait),
@@ -380,28 +526,76 @@ impl Shell {
         WorkState::of(work, waiting)
     }
 
-    fn announce_cards(&mut self) {
-        let mut live = Vec::new();
-        let mut news = Vec::new();
-        for row in self.state.approvals.rows().iter().filter(|row| row.live()) {
-            live.push(row.view.id);
-            if self.assistant.state.first_seen(row.view.id) {
-                let own = self
-                    .state
-                    .selected
-                    .is_some_and(|session| asks_for(row, session));
-                let who = if own { "I need" } else { "Another chat needs" };
-                let label = catalogue().action(&row.view.action).map(|spec| spec.label);
-                news.push(match label {
-                    Ok(label) => format!("{who} your Allow for this: {label}."),
-                    Err(_) => format!("{who} your Allow for something."),
-                });
+    pub(super) fn announce_cards(&mut self) {
+        let own = self.assistant.state.session();
+        let rows = self.state.approvals.rows().iter();
+        let mut live: Vec<_> = rows.filter(|row| row.live() && !row.deciding).collect();
+        live.sort_by_key(|row| !own.is_some_and(|session| asks_for(row, session)));
+        let live: Vec<ApprovalView> = live.into_iter().map(|row| row.view.clone()).collect();
+        let waits = |id: &ApprovalId| live.iter().any(|view| view.id == *id);
+        let plan = self.waiting_plan();
+        let question = self.waiting_question().is_some();
+        let talk = &mut self.assistant.talk;
+        talk.seen.retain(waits);
+        let over = talk
+            .asking
+            .as_mut()
+            .is_some_and(|asking| match &mut asking.wish {
+                Wish::Cards(ids) => {
+                    ids.retain(waits);
+                    ids.is_empty()
+                }
+                Wish::Plan(asked) => plan != Some(*asked),
+            });
+        if over {
+            talk.asking = None;
+        }
+        if question || talk.chat.hearing().is_some() {
+            return;
+        }
+        let own_new = live
+            .iter()
+            .find(|view| own == Some(view.asker.session) && !talk.seen.contains(&view.id));
+        let named = match talk.asking.as_ref() {
+            Some(asking) if own_new.is_some() && asking.is_old(talk.clock) => None,
+            Some(asking) => match &asking.wish {
+                Wish::Cards(ids) => live.iter().find(|view| ids.contains(&view.id)),
+                Wish::Plan(_) => None,
+            },
+            None => None,
+        };
+        let new = |view: &&ApprovalView| !talk.seen.contains(&view.id);
+        let first = match &talk.asking {
+            Some(Asking {
+                wish: Wish::Cards(_),
+                ..
+            }) => named.or(own_new),
+            Some(_) => live.iter().find(new),
+            None => live.iter().find(new).or(live.first()),
+        };
+        let Some(first) = first else {
+            return;
+        };
+        let alike = |view: &&ApprovalView| {
+            view.id == first.id
+                || (card_words::only_reads(&first.action)
+                    && view.action == first.action
+                    && view.asker.session == first.asker.session)
+        };
+        let ids: Vec<ApprovalId> = live.iter().filter(alike).map(|view| view.id).collect();
+        let joined = ids.iter().filter(|id| !talk.seen.contains(id));
+        let joined: Vec<ApprovalId> = joined.copied().collect();
+        talk.seen.extend(joined);
+        if named.is_some() {
+            if let Some(asking) = &mut talk.asking {
+                asking.wish = Wish::Cards(ids);
             }
+            return;
         }
-        self.assistant.state.keep_announced(&live);
-        for line in news {
-            self.assistant.state.voice.announce(line);
-        }
+        let mine = own == Some(first.asker.session);
+        let line = card_words::ask(first, mine);
+        self.drop_asking();
+        self.tell_card(Wish::Cards(ids), mine, line);
     }
 
     fn assistant_facts(&self) -> MoodFacts {
@@ -458,7 +652,7 @@ impl Shell {
                 (words, quiet)
             }
             Mood::Thinking => ("Thinking".to_owned(), quiet),
-            Mood::Listening | Mood::Resting => (String::new(), quiet),
+            Mood::Listening { .. } | Mood::Resting => (String::new(), quiet),
         }
     }
 
@@ -503,29 +697,27 @@ impl Shell {
             ctx.request_repaint();
         }
         let arrived = self.assistant.shown.is_none();
-        if self.state.project.is_none() {
-            self.assistant_without_project(ui, still);
-            return;
-        }
         if !self.state.engines.is_empty() && !self.state.any_engine_installed() {
             self.assistant_without_engine(ui, still);
             return;
         }
-        self.announce_cards();
+        if self.talk_screen(ui, still) {
+            return;
+        }
+        if !self.assistant.talk.chat.live() {
+            self.announce_cards();
+        }
 
         let session = self.state.selected;
-        let row: Option<SessionRow> = session.and_then(|session| {
-            self.state
-                .sessions
-                .iter()
-                .find(|row| row.session.id == session)
-                .cloned()
-        });
+        let row: Option<SessionRow> =
+            session.and_then(|session| self.state.row_of(session).cloned());
         let stage = match session.and_then(|session| self.state.session_ui.get(&session)) {
             Some(chat) if !chat.model.is_empty() => Stage::Talk,
             _ => Stage::Empty,
         };
-        self.follow_answer();
+        if !self.assistant.talk.chat.live() {
+            self.follow_answer();
+        }
         self.note_a_stop(now);
         let mood = mood(&self.assistant_facts());
         let (words, ink) = self.status_words(mood, now);
@@ -566,10 +758,26 @@ impl Shell {
                 FADE_SECONDS as f32
             },
         );
+        needs.reading = ctx.animate_bool_with_time(
+            egui::Id::unique("assistant.reading"),
+            stage == Stage::Talk && self.showing(session) == Showing::Whole,
+            if still { 0.0 } else { FADE_SECONDS as f32 },
+        );
         let plan = Plan::new(&theme, area, &needs);
 
         self.assistant_header(ui, plan.header);
         self.paint_shape(ui, area, plan.shape, mood, still);
+        let live = self.assistant.talk.chat.live();
+        let ready = self.assistant.state.voice.ready_to_talk();
+        let label = if live {
+            "Interrupt and listen".to_owned()
+        } else {
+            format!("Talk to {}", self.assistant.talk.name)
+        };
+        if talk_view::ball(ui, &theme, plan.shape, &label, ready && !live).clicked() {
+            self.talk_action(TalkAction::Ball, now);
+            ctx.request_repaint();
+        }
         if let Some(status) = status
             && status.show(ui, &theme, plan.status)
         {
@@ -592,7 +800,7 @@ impl Shell {
         if let Some(note) = self.assistant.state.note(now) {
             ctx.request_repaint_after(Duration::from_secs_f64((note.until - now).max(0.0)));
         }
-        self.assistant_work(ui, &plan);
+        self.assistant_work(ui, plan.work);
         match (stage, session) {
             (Stage::Talk, Some(session)) => self.assistant_exchange(ui, session, plan.middle),
             _ if self.assistant_loading(session) => {}
@@ -600,7 +808,7 @@ impl Shell {
                 if session.is_none() && !self.draft.chosen {
                     self.draft.settings = assistant_settings(&self.state.engines);
                 }
-                if let Some(words) = view::suggestions(ui, &theme, plan.middle) {
+                if let Some(words) = view::suggestions(ui, &theme, plan.middle, &label) {
                     let target = match session {
                         Some(session) => self.state.ui_for(session),
                         None => &mut self.draft.ui,
@@ -620,12 +828,14 @@ impl Shell {
                 .max_rect(area)
                 .layout(*ui.layout()),
         );
+        let host = self.assistant_host();
         match session {
             Some(session) => {
-                self.chat_composer(&mut below, session, row, block, reserve, Host::Assistant);
+                self.chat_composer(&mut below, session, row, block, reserve, host);
             }
-            None => self.draft_composer(&mut below, block, reserve, Host::Assistant),
+            None => self.draft_composer(&mut below, block, reserve, host),
         }
+        self.after_composer(&ctx);
         if field.is_some_and(|field| !drawn(&ctx, field)) {
             self.state.focus_composer = true;
             ctx.request_repaint();
@@ -642,7 +852,14 @@ impl Shell {
             })
     }
 
-    fn paint_shape(&mut self, ui: &Ui, area: Rect, place: Place, mood: Mood, still: bool) {
+    pub(super) fn paint_shape(
+        &mut self,
+        ui: &Ui,
+        area: Rect,
+        place: Place,
+        mood: Mood,
+        still: bool,
+    ) {
         let ctx = ui.ctx();
         let seconds = if still { 0.0 } else { FADE_SECONDS as f32 };
         let fresh = self.assistant.shown.is_none();
@@ -670,14 +887,19 @@ impl Shell {
     }
 
     fn assistant_header(&mut self, ui: &mut Ui, rect: Rect) {
+        let theme = self.theme;
+        let left = self.name_chip(ui, rect.right_center(), rect.width() / 2.0);
+        let mut bar = rect;
+        bar.max.x = left - theme.space.s8;
+        let after_back = theme.sizes.icon_button + theme.space.s8;
+        let live = self.talk_controls(ui, bar.right_center(), bar.width() - after_back);
         let voice = &self.assistant.state.voice;
-        let action = view::header(
+        let (action, free) = view::header(
             ui,
-            &self.theme,
-            rect,
-            voice.prefs(),
-            || voice.voices(),
-            voice.level().is_some(),
+            &theme,
+            bar,
+            (!live).then(|| voice.prefs()),
+            !live && voice.level().is_some(),
         );
         match action {
             Some(HeaderAction::Back) => {
@@ -688,11 +910,47 @@ impl Shell {
             Some(HeaderAction::Voice(prefs)) => self.save_voice(prefs),
             None => {}
         }
+        let mut room = bar;
+        room.min.x += after_back;
+        room.max.x = if live {
+            room.left() + bar.width() * 0.45
+        } else {
+            free
+        };
+        self.alone_strip(ui, room);
     }
 
-    fn assistant_work(&mut self, ui: &mut Ui, plan: &Plan) {
+    fn showing(&self, session: Option<SessionId>) -> Showing {
+        let waits = session
+            .and_then(|session| self.state.session_ui.get(&session))
+            .is_some_and(|chat| chat.plan_waiting.is_some());
+        if self.assistant.hidden && !waits {
+            Showing::Hidden
+        } else if self.assistant.whole {
+            Showing::Whole
+        } else {
+            Showing::Last
+        }
+    }
+
+    pub(super) fn show_his_chat(&mut self) {
+        self.assistant.hidden = false;
+        self.assistant.talk.ended = false;
+    }
+
+    fn change_showing(&mut self, session: SessionId, showing: Showing, column: f32) {
+        self.assistant.hidden = showing == Showing::Hidden;
+        self.assistant.whole = showing == Showing::Whole;
+        if showing == Showing::Whole
+            && let Some(chat) = self.state.session_ui.get_mut(&session)
+        {
+            view::scroll_to_last_question(&self.theme, column, chat);
+        }
+    }
+
+    pub(super) fn assistant_work(&mut self, ui: &mut Ui, place: WorkPlace) {
         let work = self.assistant.state.work();
-        let picked = view::work(ui, &self.theme, plan.work, work.len(), now_ms(), |index| {
+        let picked = view::work(ui, &self.theme, place, work.len(), now_ms(), |index| {
             let work = work.get(index)?;
             Some(WorkSnapshot {
                 state: self.work_state(work),
@@ -705,19 +963,16 @@ impl Shell {
             })
         });
         if let Some(session) = picked {
-            self.goto_session(ui.ctx(), session);
+            self.show_work_of(session);
+            ui.ctx().request_repaint();
         }
     }
 
-    fn goto_session(&mut self, ctx: &egui::Context, session: SessionId) {
-        self.goto = Some(Goto::Session(session));
-        ctx.request_repaint();
-    }
-
-    fn follow_answer(&mut self) {
+    pub(super) fn follow_answer(&mut self) {
         let Some(chat) = self
+            .assistant
             .state
-            .selected
+            .session()
             .and_then(|session| self.state.session_ui.get(&session))
         else {
             return;
@@ -737,10 +992,16 @@ impl Shell {
             heads,
             now: now_ms(),
         });
+        let showing = self.showing(Some(session));
         let Some(chat) = self.state.session_ui.get_mut(&session) else {
             return;
         };
         chat.model.set_project_root(root.as_deref());
+        let asked = view::last_question(chat.model.blocks());
+        let new = self.assistant.last_asked.replace(asked.unwrap_or_default());
+        if new != self.assistant.last_asked {
+            self.assistant.whole = false;
+        }
         let output = view::exchange(
             ui,
             &self.theme,
@@ -748,13 +1009,16 @@ impl Shell {
             chat,
             &mut self.assistant.state.exchange,
             heads.as_ref(),
+            showing,
         );
-        if (output.height - self.assistant.exchange_height).abs() > 0.5 {
+        if showing != Showing::Whole && (output.height - self.assistant.exchange_height).abs() > 0.5
+        {
             self.assistant.exchange_height = output.height;
             ui.ctx().request_repaint();
         }
-        if output.show_chat {
-            self.goto_session(ui.ctx(), session);
+        if let Some(showing) = output.showing {
+            self.change_showing(session, showing, rect.width());
+            ui.ctx().request_repaint();
         }
         for action in output.actions {
             match action {
@@ -775,27 +1039,11 @@ impl Shell {
                     self.resend_action(session, again);
                 }
                 edit @ TranscriptAction::EditResend { .. } => self.resend_action(session, edit),
-                TranscriptAction::Rewind { .. } | TranscriptAction::FocusHead { .. } => {
-                    self.goto_session(ui.ctx(), session);
+                TranscriptAction::Rewind { checkpoint } => {
+                    self.state.rewind_dialog = Some((session, checkpoint));
                 }
+                TranscriptAction::FocusHead { .. } => {}
             }
-        }
-    }
-
-    fn assistant_without_project(&mut self, ui: &mut Ui, still: bool) {
-        let (column, clicked) = self.assistant_notice(
-            ui,
-            still,
-            assistant::NO_PROJECT,
-            "",
-            Some(copy::MENU_OPEN_FOLDER),
-        );
-        if clicked {
-            self.open_folder_clicked = true;
-        }
-        let mut below = ui.new_child(UiBuilder::new().max_rect(column).id_salt("assistant-known"));
-        if let Some(root) = self.known_projects(&mut below, egui::Align::Center) {
-            self.open_project(root);
         }
     }
 
@@ -889,8 +1137,7 @@ impl Shell {
         note: Option<&str>,
     ) {
         if self.sample_mode {
-            let project = self.state.project.as_ref().map(|project| project.id);
-            self.assistant.state.bind(project);
+            self.state.guest = view.row.as_deref().cloned();
             self.assistant.state.load_sample(view);
             if let Some(note) = note {
                 self.assistant
@@ -907,12 +1154,12 @@ fn drawn(ctx: &egui::Context, field: egui::Id) -> bool {
     ctx.viewport(|viewport| viewport.this_pass.widgets.contains(field))
 }
 
-fn asks_for(row: &crate::approvals::ApprovalRow, session: SessionId) -> bool {
+pub(super) fn asks_for(row: &crate::approvals::ApprovalRow, session: SessionId) -> bool {
     let asker = &row.view.asker;
     asker.session == session || asker.head.as_ref().is_some_and(|head| head.lead == session)
 }
 
-fn running_tool(chat: &crate::agent::state::SessionUi) -> Option<String> {
+pub(super) fn running_tool(chat: &crate::agent::state::SessionUi) -> Option<String> {
     let block = chat
         .model
         .blocks()

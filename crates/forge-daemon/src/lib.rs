@@ -13,6 +13,7 @@ use forge_store::{Store, StoreError};
 
 pub mod acp_agents;
 mod activity;
+mod alone_wire;
 mod approvals;
 pub mod artifacts_export;
 mod artifacts_wire;
@@ -30,8 +31,10 @@ mod frame;
 mod goal_wire;
 mod grants_wire;
 mod handoff_wire;
+mod head_start;
 mod health_wire;
 mod heard;
+mod his_rules;
 pub mod hub;
 pub mod hydra_wire;
 pub mod index_wire;
@@ -74,6 +77,7 @@ mod updates;
 mod vault_wire;
 mod verify_wire;
 mod view_wire;
+mod voice_wire;
 mod workflow_runs;
 pub mod workflow_steps;
 mod workflow_triggers;
@@ -171,6 +175,7 @@ pub struct DaemonConfig {
     pub webhook_addr: HookAddr,
     pub autostart: Option<Arc<dyn forge_paths::autostart::Autostart>>,
     pub pc: Option<pc_wire::PcSetup>,
+    pub voice_pack: forge_install::Pack,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -248,6 +253,7 @@ impl DaemonConfig {
             webhook_addr: HookAddr::default(),
             autostart: None,
             pc: None,
+            voice_pack: voice_wire::voice_pack(),
         }
     }
 

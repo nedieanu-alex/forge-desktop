@@ -58,6 +58,7 @@ struct ForgeApp {
     shell: Shell,
     started: Instant,
     frames: u32,
+    shown: (f64, Instant),
     screenshot: Option<ScreenshotDriver>,
     gallery: Option<gallery::Gallery>,
     picker: Option<std::sync::mpsc::Receiver<PickerResult>>,
@@ -82,6 +83,7 @@ enum PickerResult {
     DataMoveDest(Option<std::path::PathBuf>),
     SkillFolder(Option<std::path::PathBuf>),
     SeoReport(Option<std::path::PathBuf>),
+    VoiceFolder(Option<std::path::PathBuf>),
 }
 
 /// A native dialog owned by the Forge window, so Windows and macOS keep it in front of the
@@ -97,6 +99,9 @@ fn owned_dialog(frame: &eframe::Frame, start: Option<std::path::PathBuf>) -> rfd
     dialog
 }
 
+const SPEECH_MISSING: &str =
+    "A part of Forge that listens and speaks is missing. Install Forge again to bring it back.";
+
 #[derive(Clone, Copy, Debug)]
 enum PickerKind {
     ProjectFolder,
@@ -105,6 +110,7 @@ enum PickerKind {
     DataMoveDest,
     SkillFolder,
     SeoReport,
+    VoiceFolder,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,6 +156,7 @@ fn spawn_picker(
                 PickerKind::DataMoveDest => PickerResult::DataMoveDest(picked),
                 PickerKind::SkillFolder => PickerResult::SkillFolder(picked),
                 PickerKind::SeoReport => PickerResult::SeoReport(picked),
+                PickerKind::VoiceFolder => PickerResult::VoiceFolder(picked),
             };
             let _ = tx.send(result);
         });
@@ -261,8 +268,13 @@ impl eframe::App for ForgeApp {
         }
     }
 
-    fn logic(&mut self, _ctx: &egui::Context, frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.open_webviews(frame);
+        if ctx.input(|input| input.viewport().visible()) == Some(false) {
+            let (time, at) = self.shown;
+            self.shell
+                .hidden_pass(ctx, time + at.elapsed().as_secs_f64());
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -283,6 +295,7 @@ impl eframe::App for ForgeApp {
             );
         }
         self.frames = self.frames.saturating_add(1);
+        self.shown = (ui.input(|input| input.time), Instant::now());
         if let Some(gallery) = &mut self.gallery {
             gallery.ui(ui);
             return;
@@ -312,6 +325,10 @@ impl eframe::App for ForgeApp {
                 PickerKind::SkillFolder,
             ),
             (self.take_seo_report(ui.ctx()), PickerKind::SeoReport),
+            (
+                self.shell.take_voice_folder_click(),
+                PickerKind::VoiceFolder,
+            ),
         ];
         for (clicked, kind) in requests {
             if !clicked {
@@ -329,7 +346,8 @@ impl eframe::App for ForgeApp {
                 | PickerKind::AttachFile
                 | PickerKind::DataMoveDest
                 | PickerKind::SkillFolder
-                | PickerKind::SeoReport => None,
+                | PickerKind::SeoReport
+                | PickerKind::VoiceFolder => None,
             };
             let mut dialog = owned_dialog(frame, start);
             if matches!(kind, PickerKind::AttachFile) {
@@ -380,12 +398,18 @@ impl eframe::App for ForgeApp {
                     self.picker = None;
                     ui.ctx().request_repaint();
                 }
+                Ok(PickerResult::VoiceFolder(Some(folder))) => {
+                    self.shell.set_voice_folder(folder);
+                    self.picker = None;
+                    ui.ctx().request_repaint();
+                }
                 Ok(PickerResult::Folder(None))
                 | Ok(PickerResult::File(None))
                 | Ok(PickerResult::IndexDest(None))
                 | Ok(PickerResult::DataMoveDest(None))
                 | Ok(PickerResult::SkillFolder(None))
-                | Ok(PickerResult::SeoReport(None)) => {
+                | Ok(PickerResult::SeoReport(None))
+                | Ok(PickerResult::VoiceFolder(None)) => {
                     self.picker = None;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -652,6 +676,15 @@ fn viewport_builder(screenshot_run: bool) -> egui::ViewportBuilder {
     viewport
 }
 
+fn speech_program() -> Result<std::path::PathBuf, String> {
+    let name = format!("forge-speech{}", std::env::consts::EXE_SUFFIX);
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join(name)))
+        .filter(|program| program.is_file())
+        .ok_or_else(|| SPEECH_MISSING.to_owned())
+}
+
 /// Everything `main` does. The log guard lives in here, so it is dropped (and the log file
 /// flushed) before the process exit code is returned.
 fn run() -> anyhow::Result<ExitCode> {
@@ -816,12 +849,29 @@ fn run() -> anyhow::Result<ExitCode> {
             if !screenshot_run
                 && let Some(folder) = voice_data.as_ref().and_then(|data| data.tmp_dir().ok())
             {
+                let audible = forge_daemon::ui_wire::env_value().is_none();
                 let window = cc.egui_ctx.clone();
                 shell.set_speaker_maker(Box::new(move || {
-                    forge_voice::system(
+                    let open = if audible {
+                        forge_voice::system
+                    } else {
+                        forge_voice::system_muted
+                    };
+                    open(
                         folder,
                         std::sync::Arc::new(move || window.request_repaint()),
                     )
+                }));
+                let window = cc.egui_ctx.clone();
+                shell.set_talk_maker(Box::new(move |models, microphone| {
+                    let window = window.clone();
+                    Ok(forge_voice::helper::human(
+                        speech_program()?,
+                        models.to_owned(),
+                        microphone,
+                        audible,
+                        std::sync::Arc::new(move || window.request_repaint()),
+                    ))
                 }));
             }
             tracing::info!(ms = started.elapsed().as_millis() as u64, "shell created");
@@ -835,6 +885,7 @@ fn run() -> anyhow::Result<ExitCode> {
                 shell,
                 started,
                 frames: 0,
+                shown: (0.0, started),
                 screenshot: screenshot.take(),
                 gallery: gallery.take(),
                 picker: None,

@@ -54,13 +54,14 @@ impl RealHost {
 pub fn rebase_settings(db: &Path, old: &Path, new: &Path) -> Result<usize, String> {
     let store = SqliteStore::open(db).map_err(|err| err.to_string())?;
     let mut layers = vec![forge_core::ProjectId(0)];
-    layers.extend(
-        store
-            .projects()
-            .map_err(|err| err.to_string())?
-            .into_iter()
-            .map(|project| project.id),
-    );
+    for project in store.projects().map_err(|err| err.to_string())? {
+        layers.push(project.id);
+        if let Some(root) = rebase_path(&project.root, old, new) {
+            store
+                .move_project(project.id, &root)
+                .map_err(|err| err.to_string())?;
+        }
+    }
     let at_ms = time::OffsetDateTime::now_utc().unix_timestamp() * 1000;
     let mut changed = std::collections::BTreeSet::new();
     for layer in layers {

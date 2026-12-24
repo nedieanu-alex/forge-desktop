@@ -19,7 +19,9 @@ use forge_paths::fence::ProcessFence;
 use forge_paths::project::ProjectDirs;
 use forge_store::StoreError;
 
+use crate::alone_wire::Gate;
 use crate::approvals::{Answer, Ask, AskFor, LiveAnswer};
+use crate::his_rules::Step;
 use crate::hub::blocking;
 use crate::question_wire::QuestionCtx;
 use crate::server::Shared;
@@ -58,13 +60,32 @@ pub(crate) async fn handle(shared: &Shared, cap: McpCap, ask: PermissionAsk) -> 
         return PermissionVerdict::allow(&ask);
     }
     let key = permission::rule_key(&ask);
-    match crate::rules_wire::covering(shared, &key, project, project, me).await {
+    let exact = permission::exact_key(&ask);
+    let base = folder.clone().unwrap_or_default();
+    let forge_files = names_closed_files(shared, &ask.input.to_string(), me).await
+        || crate::his_rules::climbs_out(&permission::command_line(&ask), &base, shared.data.root());
+    let step = crate::rules_wire::Step {
+        key: &key,
+        exact: exact.as_deref(),
+        forge_files,
+    };
+    match crate::rules_wire::covering_step(shared, step, project, project, me).await {
         Ok(Some(rule)) => {
             crate::rules_wire::announce_use(shared, &rule, me).await;
             return PermissionVerdict::allow(&ask);
         }
         Ok(None) => {}
         Err(err) => return permission::failed(&ask, &err.to_string()),
+    }
+    let his = match crate::his_rules::step(shared, me, &ask, &base).await {
+        Ok(his) => his,
+        Err(err) => return permission::failed(&ask, &err.to_string()),
+    };
+    if his != Step::NotHis && forge_files {
+        return PermissionVerdict::deny(FORGE_FILES_CLOSED);
+    }
+    if his == Step::Runs {
+        return PermissionVerdict::allow(&ask);
     }
     if everyday {
         match crate::rules_wire::covering_auto(shared, project, me).await {
@@ -76,17 +97,35 @@ pub(crate) async fn handle(shared: &Shared, cap: McpCap, ask: PermissionAsk) -> 
             Err(err) => return permission::failed(&ask, &err.to_string()),
         }
     }
+    if forge_files {
+        match crate::rules_wire::full_for(shared, &key, project, project, me).await {
+            Ok(true) => return PermissionVerdict::deny(FORGE_FILES_CLOSED),
+            Ok(false) => {}
+            Err(err) => return permission::failed(&ask, &err.to_string()),
+        }
+    }
+    let mut intent = permission::intent(&ask, ENGINE_LABEL);
+    let what = intent.what.clone();
+    let gate = crate::alone_wire::gate(shared, me, &what).await;
+    if let Gate::Aside(why) = gate {
+        return PermissionVerdict::deny(why);
+    }
     if !shared.approvals.watched() {
         return permission::no_window(&ask);
     }
     crate::approvals::sweep(&shared.hub, &shared.approvals, &shared.caps).await;
-    let intent = permission::intent(&ask, ENGINE_LABEL);
+    if let Step::Asks(why) = his {
+        intent.targets.push(format!("Asks because {why}"));
+    }
     let opened = shared.approvals.open_capped(|id| Ask {
-        view: ApprovalView::for_entry(id, project, asker, &key, Class::External, intent, now_ms()),
+        view: ApprovalView::for_entry(id, project, asker, &key, Class::External, intent, now_ms())
+            .exactly(exact)
+            .guarding(forge_files),
         cap: cap.clone(),
         entry: AskFor::Engine {
             key: key.clone(),
             ordinary: everyday,
+            forge_files,
         },
         input: ask.input.clone(),
         typed: Request::Ping,
@@ -98,6 +137,9 @@ pub(crate) async fn handle(shared: &Shared, cap: McpCap, ask: PermissionAsk) -> 
         Err(why) => return permission::failed(&ask, &why),
     };
     crate::approvals::requested(&shared.hub, &view).await;
+    if let Gate::Watched = gate {
+        crate::alone_wire::watch_card(shared, me, view.id, what);
+    }
     let wait = shared.approval_wait.saturating_mul(WAIT_FACTOR);
     let _silence_is_fine = shared.turns.person_wait(me).await;
     let answer = match tokio::time::timeout(wait, &mut answer).await {
@@ -108,6 +150,81 @@ pub(crate) async fn handle(shared: &Shared, cap: McpCap, ask: PermissionAsk) -> 
         }
     };
     verdict(&ask, answer)
+}
+
+pub(crate) const CHOOSE_YOURSELF: &str = "Nobody can answer now. Choose the safest sensible option yourself, go on, and say in the report what you chose.";
+pub(crate) const FORGE_FILES_CLOSED: &str = "This names Forge's own files (its database, Vault or sign-in), which stay closed under Full control. Do the work another way, or leave this step out and say so at the end; do not try to reach them differently.";
+const FORGE_FILES: &[&str] = &["forge.db", "vault", "ipc"];
+const HIS_FOLDER: &str = "assistant";
+
+pub(crate) async fn names_closed_files(shared: &Shared, text: &str, me: SessionId) -> bool {
+    let root = shared.data.root();
+    if names_forge_files(text, root) {
+        return true;
+    }
+    if !names_inside(text, root, &[HIS_FOLDER]) {
+        return false;
+    }
+    let his = blocking(&shared.store, move |s| crate::his_rules::master_of(s, me)).await;
+    !matches!(his, Ok(Some(_)))
+}
+
+pub(crate) fn names_forge_files(text: &str, root: &Path) -> bool {
+    names_inside(text, root, FORGE_FILES)
+}
+
+fn names_inside(text: &str, root: &Path, files: &[&str]) -> bool {
+    let plain = |text: &str| {
+        let mut out = String::with_capacity(text.len());
+        for c in text.to_lowercase().chars() {
+            let c = if c == '\\' { '/' } else { c };
+            if c != '/' || !out.ends_with('/') {
+                out.push(c);
+            }
+        }
+        out.replace("/ ", " ")
+    };
+    let text = plain(text);
+    let root = plain(&root.to_string_lossy());
+    let root = root.trim_start_matches("/?/").trim_end_matches('/');
+    if root.is_empty() {
+        return false;
+    }
+    let mut places = vec![root.to_owned()];
+    if let Some((drive, rest)) = root.split_once(":/") {
+        places.push(format!("/{drive}/{rest}"));
+    }
+    if let Some((_, name)) = root.split_once("/appdata/local/") {
+        for home in [
+            "appdata/local",
+            "%localappdata%",
+            "localappdata",
+            "{localappdata}",
+        ] {
+            places.push(format!("{home}/{name}"));
+        }
+    }
+    let library = "library/application support/";
+    if let Some(at) = root.find(library) {
+        places.push(root[at..].to_owned());
+    }
+    places.iter().any(|place| {
+        text.match_indices(place.as_str()).any(|(at, _)| {
+            let rest = &text[at + place.len()..];
+            match rest.strip_prefix('/') {
+                Some(inside) => {
+                    let name = inside
+                        .split(|c: char| !(c.is_alphanumeric() || "._-*".contains(c)))
+                        .next()
+                        .unwrap_or_default();
+                    name.is_empty()
+                        || name.contains('*')
+                        || files.iter().any(|own| name.starts_with(own))
+                }
+                None => !rest.starts_with(|c: char| c.is_alphanumeric() || "._-".contains(c)),
+            }
+        })
+    })
 }
 
 async fn ask_person(
@@ -128,12 +245,15 @@ async fn ask_person(
             "Forge could not read this question. Write it in your reply instead and end your turn.",
         );
     };
+    let words = questions.first().map_or("a question", |one| &one.text);
+    if let Gate::Aside(_) = crate::alone_wire::gate(shared, me, words).await {
+        return PermissionVerdict::deny(CHOOSE_YOURSELF);
+    }
     if !shared.approvals.watched() {
         return PermissionVerdict::deny(
             "No Forge window is open, so nobody can answer now. Write the question in your reply and end your turn.",
         );
     }
-    let wait = shared.approval_wait.saturating_mul(WAIT_FACTOR);
     let _silence_is_fine = shared.turns.person_wait(me).await;
     let ctx = QuestionCtx::of(shared);
     let turn = shared.approvals.one_question_at_a_time(me);
@@ -145,6 +265,11 @@ async fn ask_person(
     }
     let mut answers = serde_json::Map::new();
     for asked in &questions {
+        let wait = match crate::alone_wire::gate(shared, me, &asked.text).await {
+            Gate::Aside(_) => return PermissionVerdict::deny(CHOOSE_YOURSELF),
+            Gate::Watched => crate::alone_wire::card_wait(shared),
+            Gate::Open => shared.approval_wait.saturating_mul(WAIT_FACTOR),
+        };
         let answer = ctx
             .put_to_person(
                 me,
@@ -159,6 +284,7 @@ async fn ask_person(
             Some(LiveAnswer::Answered(text)) => asked.full_answer(&text),
             Some(LiveAnswer::Skipped) => SKIPPED.to_owned(),
             None => {
+                crate::alone_wire::unanswered(shared, me, &asked.text).await;
                 return PermissionVerdict::deny(
                     "The person did not answer this question. If it still matters, write it in your reply and end your turn.",
                 );

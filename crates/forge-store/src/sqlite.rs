@@ -606,6 +606,18 @@ impl Store for SqliteStore {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    fn move_project(&self, project: ProjectId, root: &Path) -> Result<(), StoreError> {
+        let root = path_text(root)?;
+        let moved = self.lock()?.execute(
+            "UPDATE projects SET root = ?2 WHERE id = ?1",
+            params![project.0, root],
+        )?;
+        match moved {
+            0 => Err(StoreError::NotFound("project")),
+            _ => Ok(()),
+        }
+    }
+
     fn create_session(&self, project: ProjectId, title: &str) -> Result<Session, StoreError> {
         let created = now_ms();
         let conn = self.lock()?;

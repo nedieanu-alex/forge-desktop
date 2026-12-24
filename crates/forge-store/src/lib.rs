@@ -72,6 +72,9 @@ pub trait Store: Send + Sync + 'static {
     fn upsert_project(&self, root: &Path, name: &str) -> Result<Project, StoreError>;
     /// All projects, oldest first.
     fn projects(&self) -> Result<Vec<Project>, StoreError>;
+    fn move_project(&self, _project: ProjectId, _root: &Path) -> Result<(), StoreError> {
+        Err(StoreError::NotFound("project"))
+    }
     fn create_session(&self, project: ProjectId, title: &str) -> Result<Session, StoreError>;
     /// The sessions of a project, oldest first.
     fn sessions(&self, project: ProjectId) -> Result<Vec<Session>, StoreError>;

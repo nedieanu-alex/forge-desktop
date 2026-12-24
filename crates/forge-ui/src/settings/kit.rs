@@ -1575,26 +1575,6 @@ pub fn row(
     row_min(ui, theme, theme.sizes.button, right_width, left, right);
 }
 
-pub fn read_row(ui: &mut Ui, theme: &Theme, title: &str, description: &str, value: &str) {
-    let font = font_regular(theme.text.dense);
-    let ink = if value == "\u{2014}" {
-        theme.colors.text_disabled
-    } else {
-        theme.colors.text_muted
-    };
-    let width = text_width(ui, value, font.clone()) + theme.space.s8;
-    row_min(
-        ui,
-        theme,
-        theme.sizes.seg_item,
-        width,
-        |ui| title_desc(ui, theme, title, description),
-        |ui| {
-            ui.label(RichText::new(value).font(font).color(ink));
-        },
-    );
-}
-
 fn row_min(
     ui: &mut Ui,
     theme: &Theme,

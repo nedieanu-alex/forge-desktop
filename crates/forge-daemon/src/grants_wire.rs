@@ -167,6 +167,14 @@ pub(crate) async fn session_grant(
     session: SessionId,
     project: ProjectId,
 ) -> Result<GrantValue, StoreError> {
+    let reaches_all = blocking(&shared.store, move |s| {
+        Ok(crate::rules_wire::full_everywhere(s)?
+            || crate::his_rules::master_of(s, session)?.is_some())
+    })
+    .await?;
+    if reaches_all {
+        return Ok(GrantValue::Write);
+    }
     let seat = seat(shared, session).await?;
     let standing = standing(shared, project).await?;
     Ok(effective(&standing, &seat).0)

@@ -14,6 +14,10 @@ use futures_util::StreamExt;
 use ring::digest;
 use thiserror::Error;
 
+mod pack;
+
+pub use pack::{FileState, Pack, PackFile, download_pack, pack_preflight, pack_state, remove_pack};
+
 const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_TAR_FILE_BYTES: u64 = 512 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);

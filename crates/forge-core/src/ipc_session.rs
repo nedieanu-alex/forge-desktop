@@ -111,6 +111,20 @@ pub enum SessionCall {
     AssistantOpen {
         project: ProjectId,
     },
+    AssistantNotes,
+    AssistantSaveNotes {
+        text: String,
+        was: String,
+    },
+    AssistantAlone {
+        on: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        report: Option<String>,
+    },
+    AssistantReportSeen {
+        ended_ms: UnixMs,
+    },
+    StopAll,
 }
 
 /// What `session.configure` changes; `None` keeps the session's current value.
@@ -228,6 +242,25 @@ pub struct AssistantView {
     pub running: bool,
     #[serde(default)]
     pub work: Vec<AssistantWork>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<ProjectId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<Box<SessionRow>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub days: Vec<AssistantDay>,
+    pub chats: Vec<SessionId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alone: Option<Box<crate::alone::Alone>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<Box<crate::alone::AloneReport>>,
+    #[serde(default)]
+    pub utc_offset_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssistantDay {
+    pub session: SessionId,
+    pub started_ms: UnixMs,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -296,5 +329,12 @@ pub enum SessionReply {
     },
     Assistant(AssistantView),
     AssistantOpened(Box<SessionRow>),
+    AssistantNotes {
+        text: String,
+    },
+    AssistantAlone(Option<Box<crate::alone::Alone>>),
+    StoppedAll {
+        count: u32,
+    },
     Refused(SessionError),
 }

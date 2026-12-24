@@ -142,10 +142,11 @@ async fn publish(
 async fn check_chat(shared: &Shared, session: SessionId) -> Result<(), IpcError> {
     let found = blocking(&shared.store, move |s| {
         let project = s.session_row(session)?.session.project;
-        Ok((project, s.head_by_session(session)?))
+        let his = crate::assistant_wire::home(s)? == Some(project);
+        Ok((project, s.head_by_session(session)?, his))
     })
     .await;
-    let (project, head) = match found {
+    let (project, head, his) = match found {
         Ok(found) => found,
         Err(StoreError::NotFound(_)) => {
             return Err(refused(
@@ -162,6 +163,13 @@ async fn check_chat(shared: &Shared, session: SessionId) -> Result<(), IpcError>
                 "session #{} is a Hydra head; use heads.focus {{\"session\": {}, \"head\": {}}}",
                 session.0, head.lead.0, head.id.0
             ),
+        ));
+    }
+    if his {
+        return Err(refused(
+            IpcErrorCode::BadInput,
+            "the assistant's chat has its own screen; use panel.show {\"item\": \"assistant\"}"
+                .to_owned(),
         ));
     }
     if shared.view.current().and_then(|state| state.project) != Some(project) {

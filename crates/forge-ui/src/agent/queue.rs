@@ -9,6 +9,7 @@ use forge_core::agent::TurnId;
 pub struct QueuedMessage {
     pub prompt: String,
     pub attachments: Vec<PathBuf>,
+    pub spoken: bool,
 }
 
 impl QueuedMessage {

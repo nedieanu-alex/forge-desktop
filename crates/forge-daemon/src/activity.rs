@@ -68,7 +68,7 @@ pub(crate) async fn current_rows(
     shared: &Shared,
 ) -> Result<(Vec<ProjectActivity>, Vec<(ProjectId, String)>), forge_store::StoreError> {
     let (stored, projects) = blocking(&shared.store, |s| {
-        Ok((s.project_activity()?, s.projects()?))
+        Ok((s.project_activity()?, crate::assistant_wire::listed(s)?))
     })
     .await?;
     let by_project: BTreeMap<ProjectId, StoredActivity> =
@@ -112,8 +112,7 @@ impl Board {
 async fn row_of(shared: &Shared, project: ProjectId) -> Option<(ProjectActivity, String)> {
     let (stored, name) = blocking(&shared.store, move |s| {
         let stored = s.project_activity()?;
-        let name = s
-            .projects()?
+        let name = crate::assistant_wire::listed(s)?
             .into_iter()
             .find(|p| p.id == project)
             .map(|p| p.name);
@@ -252,7 +251,7 @@ pub(crate) async fn ask_switch(
     project: ProjectId,
 ) -> Result<forge_core::ipc::Reply, forge_core::ipc::IpcError> {
     use forge_core::ipc::{IpcError, IpcErrorCode, Reply};
-    let projects = blocking(&shared.store, |s| s.projects())
+    let projects = blocking(&shared.store, crate::assistant_wire::listed)
         .await
         .map_err(|err| IpcError {
             code: IpcErrorCode::Store,

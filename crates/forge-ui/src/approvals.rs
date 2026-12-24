@@ -9,7 +9,7 @@ use forge_core::ipc_m8::RuleScope;
 use forge_core::surface::Class;
 use forge_core::surface::approval::{
     APPROVAL_DECIDED, APPROVAL_EXPIRED, APPROVAL_REQUESTED, ApprovalCall, ApprovalId,
-    ApprovalRefusal, ApprovalReply, ApprovalView, CANT_UNDO,
+    ApprovalRefusal, ApprovalReply, ApprovalView, CANT_UNDO, rule_scopes,
 };
 use forge_core::{Event, ProjectId, SessionId};
 
@@ -34,6 +34,8 @@ pub fn protected_note(action: Option<&str>) -> &'static str {
 pub const HEADER_NOTE: &str = "Nothing runs until you answer. Only you can press Allow or Deny.";
 pub const ALWAYS_ALLOW: &str = "Always allow this…";
 pub const ASKS_EVERY_TIME: &str = "Forge asks every time";
+pub const EXACT_NOTE: &str =
+    "A rule covers exactly this command. Change or remove it in Settings › Permissions.";
 pub const SAVE_AND_ALLOW: &str = "Save rule and allow";
 pub const RULE_NOTE: &str = "A rule covers this action only, never other projects. Change or remove it in Settings › Permissions.";
 const WAITING: &str = "waiting for the daemon's answer";
@@ -51,18 +53,21 @@ pub struct ApprovalRow {
     pub error: Option<String>,
     pub rule_open: bool,
     pub scope: RuleScope,
+    pub scopes: Vec<RuleScope>,
 }
 
 impl ApprovalRow {
     fn new(view: ApprovalView) -> Self {
+        let scopes = rule_scopes(&view);
         ApprovalRow {
+            scope: scopes.first().copied().unwrap_or(RuleScope::Session),
+            scopes,
             view,
             expired: false,
             settled: false,
             deciding: false,
             error: None,
             rule_open: false,
-            scope: RuleScope::Session,
         }
     }
 
@@ -462,7 +467,7 @@ impl ApprovalsState {
             let title = top + m.pad_y + m.chip + gap + m.title;
             let mut buttons = top + m.card(row, self.columns) - m.pad_y;
             if row.rule_open {
-                buttons -= gap + m.chooser(gap);
+                buttons -= gap + m.chooser(gap, row.scopes.len());
             }
             let hides = title < room - m.button - m.gap && buttons > room;
             return Some(row).filter(|row| row.live() && hides);
@@ -588,13 +593,13 @@ impl Metrics {
         }
         height += gap + self.button;
         if row.rule_open && row.live() {
-            height += gap + self.chooser(gap);
+            height += gap + self.chooser(gap, row.scopes.len());
         }
         height
     }
 
-    fn chooser(&self, gap: f32) -> f32 {
-        2.0 * self.pad_y + 2.0 * self.radio + self.note + self.save + 3.0 * gap
+    fn chooser(&self, gap: f32, scopes: usize) -> f32 {
+        2.0 * self.pad_y + scopes as f32 * (self.radio + gap) + self.note + self.save + gap
     }
 }
 
@@ -802,7 +807,10 @@ fn chooser(ui: &Ui, theme: &Theme, area: Rect, row: &ApprovalRow, project: &str)
     let m = Metrics::of(theme);
     let gap = m.gap - 1.0;
     let painter = ui.painter();
-    let rect = Rect::from_min_size(area.min, vec2(area.width(), m.chooser(gap)));
+    let rect = Rect::from_min_size(
+        area.min,
+        vec2(area.width(), m.chooser(gap, row.scopes.len())),
+    );
     painter.rect(
         rect,
         CornerRadius::same(theme.radii.r8),
@@ -815,19 +823,22 @@ fn chooser(ui: &Ui, theme: &Theme, area: Rect, row: &ApprovalRow, project: &str)
     let mut y = rect.top() + m.pad_y;
     let mut act = None;
     let id = row.view.id;
-    let options = [
-        (
-            RuleScope::Session,
-            "session",
-            format!("Only {}, until this session ends", row.view.asker.short()),
-        ),
-        (
-            RuleScope::Project,
-            "project",
-            format!("Every session in {project}"),
-        ),
-    ];
-    for (scope, key, label) in options {
+    for scope in row.scopes.iter().copied() {
+        let (key, label) = match scope {
+            RuleScope::Session => (
+                "session",
+                format!("Only {}, until this session ends", row.view.asker.short()),
+            ),
+            RuleScope::Project => ("project", format!("Every session in {project}")),
+            RuleScope::FullSession => (
+                "full-session",
+                "Full control: nothing in this chat asks again".to_owned(),
+            ),
+            RuleScope::FullProject => (
+                "full-project",
+                format!("Full control: nothing in {project} asks again"),
+            ),
+        };
         let on = row.scope == scope;
         let line_rect = Rect::from_min_size(pos2(left, y), vec2(right - left, m.radio));
         let response = ui.interact(
@@ -860,10 +871,15 @@ fn chooser(ui: &Ui, theme: &Theme, area: Rect, row: &ApprovalRow, project: &str)
         }
         y += m.radio + gap;
     }
+    let words = match row.scope {
+        RuleScope::FullSession | RuleScope::FullProject => crate::composer::allow::FULL_NOTE,
+        _ if row.view.exact.is_some() => EXACT_NOTE,
+        _ => RULE_NOTE,
+    };
     let note = line(
         painter,
         pos2(left, y),
-        RULE_NOTE,
+        words,
         font_regular(theme.text.micro),
         c.text_muted,
         right - left,
@@ -874,7 +890,7 @@ fn chooser(ui: &Ui, theme: &Theme, area: Rect, row: &ApprovalRow, project: &str)
         ui.scope_id().with(("approval-rule-note", id)),
         Sense::hover(),
     )
-    .on_hover_text(RULE_NOTE);
+    .on_hover_text(words);
     y += m.note + gap;
     let save = Button {
         agent_id: format!("approvals.rule.save:{}", id.0),
@@ -908,7 +924,7 @@ fn decide_row(
     let height = theme.sizes.small_btn;
     let (decision, _) = decide_buttons(ui, painter, theme, row, right_center, height, DECIDE_WIDTH);
     let decided = decision.map(Act::Decide);
-    if row.view.action == forge_core::surface::pc::PC_USE {
+    if row.scopes.is_empty() {
         painter.text(
             pos2(left, right_center.y),
             egui::Align2::LEFT_CENTER,
@@ -1090,7 +1106,8 @@ fn open_card(
         };
         if row.rule_open {
             y += m.button + gap;
-            let area = Rect::from_min_size(pos2(left, y), vec2(inner, m.chooser(gap)));
+            let area =
+                Rect::from_min_size(pos2(left, y), vec2(inner, m.chooser(gap, row.scopes.len())));
             if reveal {
                 ui.scroll_to_rect(area, Some(egui::Align::Max));
             }

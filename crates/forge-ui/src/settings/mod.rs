@@ -16,7 +16,6 @@ pub mod agents;
 pub mod appearance;
 pub mod automations;
 pub mod code_index;
-pub mod counts;
 pub mod engines;
 pub mod general;
 pub mod install_map;
@@ -170,7 +169,6 @@ pub struct SettingsState {
     pub automations: automations::State,
     pub remote: remote::State,
     pub updates: updates::State,
-    pub counts: counts::State,
     pub search: String,
     pub back: Option<BackTarget>,
 }
@@ -207,7 +205,6 @@ impl SettingsState {
         skills::reconnected(&mut self.skills);
         agents::reconnected(&mut self.agents);
         pairs::reconnected(&mut self.pairs);
-        self.counts.reconnected();
     }
 
     fn apply(&mut self, id: PortCommandId, result: &Result<PortOutcome, String>) {
@@ -228,7 +225,6 @@ impl SettingsState {
         automations::apply(&mut self.automations, id, result);
         remote::apply(&mut self.remote, id, result);
         updates::apply(&mut self.updates, id, result);
-        self.counts.apply(id, result);
     }
 
     fn event(&mut self, daemon_event: &Event) {
@@ -249,7 +245,6 @@ impl SettingsState {
         automations::event(&mut self.automations, daemon_event);
         remote::event(&mut self.remote, daemon_event);
         updates::event(&mut self.updates, daemon_event);
-        self.counts.event(daemon_event);
     }
 }
 
@@ -336,7 +331,6 @@ pub fn show(ui: &mut Ui, state: &mut SettingsState, port: &mut dyn AgentPort, cx
             }
         });
     ui.advance_cursor_after_rect(full);
-    state.counts.sync(port, cx, ui.ctx().cumulative_pass_nr());
 }
 
 fn show_page(

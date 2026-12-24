@@ -8,17 +8,21 @@ use egui::{
 use forge_core::SessionId;
 use forge_core::engine::TurnEnd;
 use forge_core::ipc_session::AssistantWork;
-use forge_voice::VoiceInfo;
 
 use super::shape::{Place, REACH};
-use super::{SHOW_CHAT, SUGGESTIONS, TITLE, VoicePrefs, WORK_TITLE};
+use super::{HIDE_CHAT, LAST_ANSWER, SHOW_CHAT, SUGGESTIONS, VoicePrefs, WHOLE_CHAT, WORK_TITLE};
 use crate::agent::state::{SessionUi, TIMED_OUT, TURN_FAILED};
 use crate::drive::AgentControl;
 use crate::icons;
-use crate::kit::{Btn, PopupSolid, Seg, StateDot, soft_fade};
+use crate::kit::{Btn, StateDot, soft_fade};
 use crate::theme::{Theme, font_medium, font_regular};
-use crate::transcript::blocks::{block_gap, show_block, transcript_column_width};
-use crate::transcript::{Block, HeadsEnv, TranscriptAction, VirtualList};
+use crate::transcript::blocks::{
+    block_gap, estimate_block_height, show_block, transcript_column_width,
+};
+use crate::transcript::{
+    Block, HeadsEnv, ScrollAnchor, TranscriptAction, VirtualList, content_width,
+    show_transcript_with,
+};
 
 const WIDE: f32 = 1000.0;
 const COLUMN: f32 = 720.0;
@@ -26,8 +30,6 @@ const WORK_WIDTH: f32 = 236.0;
 const CHIP_WIDTH: f32 = 180.0;
 const MORE_WIDTH: f32 = 32.0;
 const SUGGESTION_WIDTH: f32 = 340.0;
-const VOICE_MENU: f32 = 268.0;
-const VOICE_ROWS: f32 = 7.0;
 const NOTE_ROWS: usize = 3;
 const QUESTION_ROWS: usize = 2;
 const SMALLEST: f32 = 22.0;
@@ -70,6 +72,7 @@ pub struct Needs {
     pub status: f32,
     pub reason: f32,
     pub exchange: f32,
+    pub reading: f32,
 }
 
 impl Needs {
@@ -81,6 +84,7 @@ impl Needs {
             status: status_height(theme),
             reason: 0.0,
             exchange: 0.0,
+            reading: 0.0,
         }
     }
 }
@@ -131,6 +135,7 @@ impl Plan {
             status,
             reason,
             exchange,
+            reading,
         } = *needs;
         let pad = theme.space.s14;
         let header = Rect::from_min_size(
@@ -172,10 +177,14 @@ impl Plan {
             Stage::Talk => (room * share).min(room - least_exchange(theme)),
         };
         let radius = (free / (2.0 * REACH)).clamp(SMALLEST, most);
+        let radius = egui::lerp(radius..=SMALLEST, reading);
         let tall = 2.0 * REACH * radius;
         let slack = match stage {
             Stage::Empty => ((free - tall) * RAISED).max(0.0),
-            Stage::Talk => ((room - tall - exchange.max(least_exchange(theme))) * RAISED).max(0.0),
+            Stage::Talk => {
+                let slack = room - tall - exchange.max(least_exchange(theme));
+                (slack * RAISED).max(0.0) * (1.0 - reading)
+            }
         };
         let shape = Place {
             centre: pos2(column.center().x, top + slack + tall / 2.0),
@@ -224,30 +233,15 @@ pub enum HeaderAction {
     Voice(VoicePrefs),
 }
 
-const RATES: [(&str, &str, u16); 4] = [
-    ("80", "Slow", 80),
-    ("100", "Normal", 100),
-    ("125", "Fast", 125),
-    ("150", "Faster", 150),
-];
-
-fn rate_index(rate: u16) -> Option<usize> {
-    RATES
-        .iter()
-        .enumerate()
-        .min_by_key(|(_, (_, _, pct))| pct.abs_diff(rate))
-        .map(|(index, _)| index)
-}
-
 pub fn header(
     ui: &mut Ui,
     theme: &Theme,
     rect: Rect,
-    prefs: &VoicePrefs,
-    voices: impl FnOnce() -> Vec<VoiceInfo>,
+    prefs: Option<&VoicePrefs>,
     speaking: bool,
-) -> Option<HeaderAction> {
+) -> (Option<HeaderAction>, f32) {
     let mut action = None;
+    let mut free = rect.right();
     let mut bar = ui.new_child(
         UiBuilder::new()
             .max_rect(rect)
@@ -263,13 +257,9 @@ pub fn header(
         action = Some(HeaderAction::Back);
     }
     bar.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        let menu = Btn::new("assistant.voice.menu", "Voice and speed")
-            .quiet()
-            .icon(icons::CHEVRON_DOWN)
-            .show(ui, theme);
-        if let Some(prefs) = voice_menu(theme, &menu, prefs, voices) {
-            action = Some(HeaderAction::Voice(prefs));
-        }
+        let Some(prefs) = prefs else {
+            return;
+        };
         let label = if prefs.on { "Voice on" } else { "Voice off" };
         if Btn::new("assistant.voice", label)
             .quiet()
@@ -288,111 +278,9 @@ pub fn header(
         {
             action = Some(HeaderAction::StopTalking);
         }
+        free = ui.min_rect().left() - theme.space.s8;
     });
-    action
-}
-
-fn voice_menu(
-    theme: &Theme,
-    button: &egui::Response,
-    prefs: &VoicePrefs,
-    voices: impl FnOnce() -> Vec<VoiceInfo>,
-) -> Option<VoicePrefs> {
-    let c = theme.colors;
-    let mut picked = None;
-    let frame = egui::Frame::new()
-        .fill(c.surface_2)
-        .stroke(egui::Stroke::new(1.0, c.border))
-        .corner_radius(theme.radii.r10)
-        .shadow(button.ctx.global_style().visuals.popup_shadow)
-        .inner_margin(theme.space.s14);
-    egui::Popup::menu(button)
-        .gap(theme.space.s4)
-        .frame(frame)
-        .width(VOICE_MENU)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show_solid(&button.ctx, |ui| {
-            ui.set_width(VOICE_MENU - 2.0 * theme.space.s14);
-            ui.spacing_mut().item_spacing = vec2(0.0, theme.space.s6);
-            let caption = |ui: &mut Ui, text: &str| {
-                ui.label(
-                    RichText::new(text)
-                        .font(font_regular(theme.text.small))
-                        .color(c.text_muted),
-                );
-            };
-            caption(ui, "Voice");
-            let voices = voices();
-            let row = theme.text.dense * theme.text.line + theme.space.s8;
-            soft_fade(ui, theme);
-            let spacing = std::mem::take(&mut ui.spacing_mut().item_spacing);
-            ScrollArea::vertical()
-                .id_salt("assistant-voices")
-                .max_height(row * VOICE_ROWS)
-                .auto_shrink([false, true])
-                .show_rows(ui, row, voices.len() + 1, |ui, range| {
-                    for index in range {
-                        let voice = index.checked_sub(1).and_then(|index| voices.get(index));
-                        let id = voice.map(|voice| voice.id.clone());
-                        let known = |name: &String| voices.iter().any(|voice| voice.id == *name);
-                        let on = prefs.name.clone().filter(known) == id;
-                        if voice_row(ui, theme, voice, on, row) {
-                            picked = Some(VoicePrefs {
-                                name: id,
-                                ..prefs.clone()
-                            });
-                        }
-                    }
-                });
-            ui.spacing_mut().item_spacing = spacing;
-            ui.add_space(theme.space.s10);
-            caption(ui, "Speed");
-            let items = RATES.map(|(key, label, _)| (key, label));
-            if let Some(index) =
-                Seg::new("assistant.voice.rate", &items, rate_index(prefs.rate_pct)).show(ui, theme)
-            {
-                picked = Some(VoicePrefs {
-                    rate_pct: RATES[index].2,
-                    ..prefs.clone()
-                });
-            }
-        });
-    picked
-}
-
-fn voice_row(ui: &mut Ui, theme: &Theme, voice: Option<&VoiceInfo>, on: bool, height: f32) -> bool {
-    let c = theme.colors;
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
-    let (key, name, language) = voice.map_or(("auto", "Chosen for you", ""), |voice| {
-        (&voice.id, &voice.name, &voice.language)
-    });
-    AgentControl::menu_item(format!("assistant.voice.name:{key}"), name)
-        .selected(on)
-        .attach(ui, &response);
-    if on || response.hovered() {
-        let fill = if on { c.selected } else { c.hover };
-        ui.painter().rect_filled(rect, theme.radii.r7, fill);
-    }
-    let inner = rect.shrink2(vec2(theme.space.s8, 0.0));
-    let language = ui.painter().text(
-        inner.right_center(),
-        Align2::RIGHT_CENTER,
-        language,
-        font_regular(theme.text.small),
-        c.text_muted,
-    );
-    let ink = if on { c.text_strong } else { c.text_2 };
-    let name = crate::elide::one_line(
-        ui.painter(),
-        name,
-        font_regular(theme.text.dense),
-        ink,
-        language.left() - theme.space.s8 - inner.left(),
-    );
-    let at = pos2(inner.left(), inner.center().y - name.size().y / 2.0);
-    ui.painter().galley(at, name, ink);
-    response.on_hover_cursor(CursorIcon::PointingHand).clicked()
+    (action, free)
 }
 
 pub struct Status {
@@ -474,7 +362,7 @@ fn note(
     ui.painter().layout_job(job)
 }
 
-pub fn suggestions(ui: &mut Ui, theme: &Theme, rect: Rect) -> Option<&'static str> {
+pub fn suggestions(ui: &mut Ui, theme: &Theme, rect: Rect, title: &str) -> Option<&'static str> {
     let c = theme.colors;
     let mut picked = None;
     let mut list = ui.new_child(
@@ -486,7 +374,7 @@ pub fn suggestions(ui: &mut Ui, theme: &Theme, rect: Rect) -> Option<&'static st
     list.spacing_mut().item_spacing = vec2(0.0, 0.0);
     list.add(
         egui::Label::new(
-            RichText::new(TITLE)
+            RichText::new(title)
                 .font(font_medium(theme.text.page_title))
                 .color(c.text),
         )
@@ -525,9 +413,17 @@ fn clamped(ui: &Ui, text: &str, theme: &Theme, ink: Color32, width: f32) -> Arc<
     ui.painter().layout_job(job)
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Showing {
+    #[default]
+    Last,
+    Whole,
+    Hidden,
+}
+
 #[derive(Debug, Default)]
 pub struct ExchangeOutput {
-    pub show_chat: bool,
+    pub showing: Option<Showing>,
     pub actions: Vec<TranscriptAction>,
     pub laid_out: usize,
     pub height: f32,
@@ -583,24 +479,25 @@ pub fn exchange(
     chat: &mut SessionUi,
     list: &mut VirtualList,
     heads: Option<&HeadsEnv<'_>>,
+    showing: Showing,
 ) -> ExchangeOutput {
     let c = theme.colors;
     let mut output = ExchangeOutput::default();
     chat.model.sync_dirty();
+    if showing != Showing::Last {
+        chat_buttons(ui, theme, rect, showing, &mut output);
+        if showing == Showing::Whole {
+            whole_chat(ui, theme, rect, chat, heads, &mut output);
+        }
+        return output;
+    }
     let blocks = chat.model.blocks();
     let question = last_question(blocks);
     let width = transcript_column_width(theme).min(rect.width() - 2.0 * theme.space.s22);
     let left = rect.center().x - width / 2.0;
     let mut top = rect.top() + theme.space.s6;
 
-    let link = Btn::new("assistant.show_chat", SHOW_CHAT).quiet().small();
-    let link_width = link.natural_width(ui, theme);
-    let place = Rect::from_min_size(
-        pos2(left + width - link_width, top),
-        vec2(link_width, theme.sizes.small_btn),
-    );
-    let mut corner = ui.new_child(UiBuilder::new().max_rect(place).id_salt("assistant-chat"));
-    output.show_chat = link.clicked(&mut corner, theme);
+    let link_width = chat_buttons(ui, theme, rect, showing, &mut output);
 
     let asked = question.and_then(|index| match &blocks[index] {
         Block::User { text, .. } => Some(text.as_str()),
@@ -626,6 +523,11 @@ pub fn exchange(
 
     let failure = failure_block(chat);
     let picks: Vec<usize> = shown(blocks, question.unwrap_or_default(), failure).collect();
+    let wheel = ui.input(|input| input.smooth_scroll_delta.y);
+    let pulled = wheel > 0.0 && ui.rect_contains_pointer(rect) && ui.is_enabled();
+    if pulled && picks.is_empty() {
+        output.showing = Some(Showing::Whole);
+    }
     list.set_len(picks.len());
     if picks.is_empty() || top + readable(theme) > rect.bottom() {
         return output;
@@ -641,7 +543,7 @@ pub fn exchange(
     soft_fade(&mut body_ui, theme);
     let gap = block_gap(theme);
     let (all, files) = chat.model.blocks_and_files();
-    ScrollArea::vertical()
+    let scrolled = ScrollArea::vertical()
         .id_salt(("assistant-answer", question))
         .auto_shrink([false, false])
         .stick_to_bottom(true)
@@ -683,7 +585,98 @@ pub fn exchange(
             ui.add_space((range.total_height - below).max(0.0));
             list.measure_many(width, &measured);
         });
+    if pulled && scrolled.state.clamped_offset().y <= 0.5 {
+        output.showing = Some(Showing::Whole);
+    }
     output
+}
+
+fn chat_buttons(
+    ui: &mut Ui,
+    theme: &Theme,
+    rect: Rect,
+    showing: Showing,
+    output: &mut ExchangeOutput,
+) -> f32 {
+    let width = transcript_column_width(theme).min(rect.width() - 2.0 * theme.space.s22);
+    let mut right = rect.center().x + width / 2.0;
+    let end = right;
+    let top = rect.top() + theme.space.s6;
+    let hide = ("assistant.show_chat", HIDE_CHAT, Showing::Hidden);
+    let buttons: &[_] = match showing {
+        Showing::Hidden => &[("assistant.show_chat", SHOW_CHAT, Showing::Last)],
+        Showing::Last => &[hide, ("assistant.whole_chat", WHOLE_CHAT, Showing::Whole)],
+        Showing::Whole => &[hide, ("assistant.whole_chat", LAST_ANSWER, Showing::Last)],
+    };
+    for (id, label, next) in buttons {
+        let button = Btn::new(id, label).quiet().small();
+        let size = vec2(button.natural_width(ui, theme), theme.sizes.small_btn);
+        let left = match showing {
+            Showing::Hidden => rect.center().x - size.x / 2.0,
+            _ => right - size.x,
+        };
+        let place = Rect::from_min_size(pos2(left, top), size);
+        let mut corner = ui.new_child(UiBuilder::new().max_rect(place).id_salt(*id));
+        if button.clicked(&mut corner, theme) {
+            output.showing = Some(*next);
+        }
+        right = left - theme.space.s4;
+    }
+    output.height = theme.space.s6 + theme.sizes.small_btn;
+    end - right
+}
+
+fn whole_chat(
+    ui: &mut Ui,
+    theme: &Theme,
+    rect: Rect,
+    chat: &mut SessionUi,
+    heads: Option<&HeadsEnv<'_>>,
+    output: &mut ExchangeOutput,
+) {
+    let top = rect.top() + exchange_head(theme);
+    if top + readable(theme) > rect.bottom() {
+        return;
+    }
+    let body = Rect::from_min_max(pos2(rect.left(), top), rect.max);
+    let mut below = ui.new_child(
+        UiBuilder::new()
+            .max_rect(body)
+            .id_salt("assistant-whole")
+            .ui_stack_info(crate::kit::stack_fill(theme.colors.panel)),
+    );
+    let shown = show_transcript_with(&mut below, &mut chat.model, &mut chat.list, theme, heads);
+    output.laid_out = shown.laid_out_blocks;
+    output.actions = shown.actions;
+    let down = ui.input(|input| input.smooth_scroll_delta.y) < 0.0;
+    if down && shown.at_bottom && ui.rect_contains_pointer(body) {
+        output.showing = Some(Showing::Last);
+    }
+}
+
+pub fn scroll_to_last_question(theme: &Theme, column: f32, chat: &mut SessionUi) {
+    chat.list.set_len(chat.model.len());
+    let question = last_question(chat.model.blocks()).unwrap_or_default();
+    let width = content_width(theme, column);
+    let guesses = chat
+        .model
+        .blocks()
+        .iter()
+        .enumerate()
+        .map(|(index, block)| {
+            let height = estimate_block_height(block, width, theme) + block_gap(theme);
+            (index, height)
+        });
+    chat.list.guess_many(width, guesses.collect());
+    let top = chat.list.scroll_for_anchor(
+        width,
+        ScrollAnchor {
+            index: question,
+            offset_in_block: 0.0,
+        },
+    );
+    chat.list.set_scroll_offset(top - 2.0 * readable(theme));
+    chat.list.set_stick_to_bottom(false);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -714,7 +707,7 @@ impl WorkState {
         }
     }
 
-    fn dot(self) -> StateDot {
+    pub fn dot(self) -> StateDot {
         match self {
             WorkState::Running => StateDot::Running,
             WorkState::Waiting => StateDot::Waiting,
@@ -724,7 +717,7 @@ impl WorkState {
         }
     }
 
-    fn word(self) -> &'static str {
+    pub fn word(self) -> &'static str {
         match self {
             WorkState::NotStarted => "Not started",
             WorkState::Running => "Working",

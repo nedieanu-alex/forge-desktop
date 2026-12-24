@@ -18,7 +18,7 @@ use crate::acp::client::{
     SET_OPTION_TIMEOUT, Stop, code_suffix, is_auth_error, tail_suffix,
 };
 use crate::acp::policy::{
-    PermissionChoice, PermissionDecision, PermissionRequest, confine, decide_permission,
+    Bounds, PermissionChoice, PermissionDecision, PermissionRequest, decide_permission,
     is_bypass_like, mode_option, read_only_mode,
 };
 use crate::acp::wire::{
@@ -125,6 +125,7 @@ impl AcpBackend {
             agent: self.launch.agent.clone(),
             root: self.root.clone(),
             mode: req.mode,
+            full_control: req.full_control.clone(),
             sink: self.sink.clone(),
             events: event_tx,
             probe,
@@ -149,6 +150,7 @@ struct TurnRun {
     agent: AgentId,
     root: PathBuf,
     mode: TurnMode,
+    full_control: Option<PathBuf>,
     sink: OptionsSink,
     events: tokio::sync::mpsc::UnboundedSender<EngineEvent>,
     probe: tokio::sync::mpsc::Sender<EngineEvent>,
@@ -790,7 +792,7 @@ impl TurnRun {
                 })
                 .collect(),
         };
-        match decide_permission(self.mode, &self.root, &request) {
+        match decide_permission(self.mode, &self.bounds(), &request) {
             PermissionDecision::Allow { option_id } => {
                 out.respond(id, wire::permission_selected(&option_id));
             }
@@ -805,10 +807,19 @@ impl TurnRun {
         }
     }
 
+    fn bounds(&self) -> Bounds<'_> {
+        match (&self.full_control, self.mode) {
+            (Some(keep_out), TurnMode::Build) => Bounds::Free { keep_out },
+            _ => Bounds::Inside(&self.root),
+        }
+    }
+
     fn read_file(&self, params: Value) -> Result<Value, String> {
         let params: ReadTextFileParams =
             serde_json::from_value(params).map_err(|err| format!("bad read request: {err}"))?;
-        let path = confine(&self.root, Path::new(&params.path), false)
+        let path = self
+            .bounds()
+            .check(Path::new(&params.path), false)
             .map_err(|denied| format!("Forge refused reading {}: {denied}", params.path))?;
         let size = std::fs::metadata(&path)
             .map_err(|err| format!("cannot read {}: {err}", params.path))?
@@ -849,7 +860,9 @@ impl TurnRun {
                 params.path
             ));
         }
-        let path = confine(&self.root, Path::new(&params.path), true)
+        let path = self
+            .bounds()
+            .check(Path::new(&params.path), true)
             .map_err(|denied| format!("Forge refused writing {}: {denied}", params.path))?;
         write_atomic(&path, params.content.as_bytes())
             .map_err(|err| format!("cannot write {}: {err}", params.path))?;

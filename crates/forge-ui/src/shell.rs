@@ -51,12 +51,14 @@ use crate::workspace::{ParkedDraft, ParkedWorkspace, WorkspaceSaver, Workspaces}
 
 mod assist;
 mod assistant;
+mod assistant_pages;
 mod body;
 mod center;
 pub mod crash_notice;
 mod head_focus;
 pub mod pc_banner;
 mod screens_kept;
+pub mod talk;
 mod view_apply;
 
 const RIGHT_PANEL_BREAKPOINT: f32 = 1180.0;
@@ -355,6 +357,31 @@ fn toast_width(from: f32, wanted: f32, stop: Option<f32>) -> (f32, bool) {
         Some(room) => (room.min(wanted), false),
         None => (wanted, false),
     }
+}
+
+fn toast_clear_of(
+    (from, width): (f32, f32),
+    lift: f32,
+    bottom: f32,
+    gap: f32,
+    composers: &[egui::Rect],
+) -> (f32, f32) {
+    let in_the_way = |width: f32| {
+        composers
+            .iter()
+            .filter(move |block| block.left() < from + width && block.right() > from)
+    };
+    let Some(left) = in_the_way(width).map(|block| block.left()).reduce(f32::min) else {
+        return (width, lift);
+    };
+    let room = left - gap - from;
+    if room >= TOAST_WIDTH_MIN {
+        return (room.min(width), lift);
+    }
+    let top = in_the_way(width)
+        .map(|block| block.top())
+        .fold(bottom, f32::min);
+    (width, lift.max(bottom - top + gap))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -993,7 +1020,7 @@ impl Shell {
         let title = match title {
             Some(title) => title,
             None if self.assistant.state.session() == Some(session) => {
-                forge_core::ipc_session::ASSISTANT_TITLE
+                self.assistant.talk.name.as_str()
             }
             None => "A chat in another project",
         };
@@ -1064,7 +1091,13 @@ impl Shell {
             .reduce(f32::min)
             .map(|edge| edge - theme.space.s8);
         let (width, under_page) = toast_width(from, theme.sizes.toast_width, stop);
-        let lift = theme.sizes.status_bar + theme.space.s16;
+        let (width, lift) = toast_clear_of(
+            (from, width),
+            theme.sizes.status_bar + theme.space.s16,
+            ui.ctx().content_rect().bottom(),
+            theme.space.s8,
+            &crate::composer::place::covered(ui.ctx()),
+        );
         if !under_page {
             self.page_above(ui.ctx(), None);
         } else if self
@@ -1589,6 +1622,7 @@ impl Shell {
                 report.drafts.push(draft_line(&name, label));
             }
         }
+        report.unsaved.extend(self.unsaved_notes());
         for row in self.state.activity.rows() {
             if row.running > 0 || row.needs_you > 0 {
                 report.running.push(RunningWork {
@@ -1638,7 +1672,14 @@ impl Shell {
         let (selected, draft) = self.persons_place();
         workspace.selected = selected;
         draft_into(draft, &project.root, &mut workspace);
-        assistant_draft_into(self.assistants_draft(), &project.root, &mut workspace);
+        let (text, attachments) = self.his_unsent();
+        workspace.assistant_draft = ParkedDraft {
+            text,
+            attachments,
+            queued: Vec::new(),
+        };
+        let draft = self.assistants_draft();
+        workspace.assistant_settings = draft.chosen.then(|| draft.settings.clone());
         workspace
     }
 
@@ -1892,8 +1933,6 @@ impl Shell {
         } else {
             draft_into(&draft, &project.root, &mut workspace);
         }
-        let draft = self.take_assistant_draft();
-        assistant_draft_into(&draft, &project.root, &mut workspace);
         self.write_workspace(project.id, &workspace);
         self.parked_meta
             .insert(project.id, (project.name.clone(), project.root.clone()));
@@ -1972,7 +2011,7 @@ impl Shell {
             project,
             assistant,
         } = inflight;
-        if self.state.project.as_ref().map(|open| open.id) == Some(project) {
+        if assistant || self.state.project.as_ref().map(|open| open.id) == Some(project) {
             let target = if assistant {
                 self.assistants_draft_mut()
             } else {
@@ -1997,21 +2036,9 @@ impl Shell {
                 .and_then(|(json, unsaved)| ParkedWorkspace::from_saved(&json, unsaved)),
         };
         let mut workspace = saved.unwrap_or_default();
-        let (target, settings, chosen) = if assistant {
-            (
-                &mut workspace.assistant_draft,
-                &mut workspace.assistant_settings,
-                draft.chosen,
-            )
-        } else {
-            (
-                &mut workspace.no_session_draft,
-                &mut workspace.no_session_settings,
-                true,
-            )
-        };
-        if target.is_empty() && chosen {
-            *settings = Some(draft.settings);
+        let target = &mut workspace.no_session_draft;
+        if target.is_empty() {
+            workspace.no_session_settings = Some(draft.settings);
         }
         put_before(&mut target.text, &draft.ui.draft);
         target.attachments.splice(0..0, draft.ui.attachments);
@@ -2107,9 +2134,7 @@ impl Shell {
         selected.hash(&mut hasher);
         draft.ui.draft.hash(&mut hasher);
         draft.ui.attachments.hash(&mut hasher);
-        let draft = self.assistants_draft();
-        draft.ui.draft.hash(&mut hasher);
-        draft.ui.attachments.hash(&mut hasher);
+        self.his_unsent().hash(&mut hasher);
         for row in &self.state.sessions {
             if let Some(ui) = self.state.session_ui.get(&row.session.id) {
                 row.session.id.hash(&mut hasher);
@@ -2133,6 +2158,7 @@ impl Shell {
             .iter()
             .map(|row| row.session.id)
             .chain(self.state.selected)
+            .chain(self.state.guest.as_ref().map(|row| row.session.id))
             .chain(
                 self.state
                     .heads
@@ -2601,6 +2627,7 @@ impl Shell {
         self.drain_port(ui.ctx());
         self.sync_assistant(ui.ctx());
         self.pump_seen(ui.ctx());
+        self.keep_assistant_near();
         self.pump_screens_kept();
         self.pump_notifications(ui.ctx());
         self.pump_assist(ui.ctx());
@@ -2654,6 +2681,7 @@ impl Shell {
             && !settings::kit::escape_held(ui.ctx())
             && !self.planner.board.dragging()
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            && !self.close_assistant_page()
         {
             self.close_screen();
         }
@@ -2666,6 +2694,8 @@ impl Shell {
         self.drain_browser_port(ui.ctx());
         self.sync_project_layout();
         self.pump_assistant(ui.ctx());
+        self.pump_talk(ui.ctx(), ui.input(|input| input.time));
+        self.report_talk();
         self.issue_followups();
         if self.mode == LayoutMode::Ide && self.ide.restoring() {
             self.ide.pump_restore();
@@ -3091,13 +3121,7 @@ impl Shell {
             }
             PaletteRun::Ask { session, text } => {
                 self.show_code_app();
-                let settings = self
-                    .state
-                    .sessions
-                    .iter()
-                    .find(|row| row.session.id == session)
-                    .map(|row| row.settings.clone())
-                    .unwrap_or_default();
+                let settings = self.state.settings_of(session);
                 let start = crate::agent::state::build_start_turn_with(
                     session,
                     text,
@@ -3478,17 +3502,23 @@ impl Shell {
         }
         let focus = FocusCtx {
             open: self.state.project.as_ref().map(|project| project.id),
-            window_focused: ctx.input(|input| input.focused),
+            window_focused: ctx.input(|input| input.raw.focused),
         };
         let now = Instant::now();
         if let Some(rows) = self.state.activity.take_snapshot() {
+            self.note_others(&rows);
             self.notifier.baseline(&rows);
         }
         for (row, name) in self.state.activity.take_fresh() {
+            self.note_others(std::slice::from_ref(&row));
             self.notifier
                 .on_activity(&row, &name, focus, self.notify_prefs, now);
         }
-        let notices = self.notifier.tick(focus, self.notify_prefs, now);
+        let mut notices = self.notifier.tick(focus, self.notify_prefs, now);
+        notices.retain(|notice| !self.told_aloud(notice));
+        for notice in &notices {
+            self.assistant.talk.others_ran.remove(&notice.project);
+        }
         if !notices.is_empty() {
             self.show_notices(ctx, &notices, focus.window_focused);
         }
@@ -3547,7 +3577,7 @@ impl Shell {
         };
         let watching = self.app == AppKind::Automations
             && self.route == Route::Main
-            && ctx.input(|input| input.focused);
+            && ctx.input(|input| input.raw.focused);
         if watching {
             return;
         }
@@ -3636,7 +3666,9 @@ impl Shell {
                 port.list_sessions(project.id);
                 self.state.sessions_stale = false;
             }
-            if !self.state.engines_requested && self.state.project.is_some() {
+            if !self.state.engines_requested
+                && (self.state.project.is_some() || self.route == Route::Assistant)
+            {
                 port.engines();
                 self.state.engines_requested = true;
             }
@@ -3645,6 +3677,18 @@ impl Shell {
             {
                 let command = port.load_transcript(session);
                 self.state.track_transcript_load(command, session);
+            }
+            if let Some(guest) = self.state.guest.as_ref().map(|row| row.session.id)
+                && self.state.transcript_needs_load(guest)
+            {
+                let command = port.load_transcript(guest);
+                self.state.track_transcript_load(command, guest);
+            }
+            if let Some(day) = self.assistant.talk.day()
+                && self.state.transcript_needs_load(day)
+            {
+                let command = port.load_transcript(day);
+                self.state.track_transcript_load(command, day);
             }
             for session in self.state.head_transcripts_to_load() {
                 let command = port.load_transcript(session);
@@ -3743,9 +3787,7 @@ impl Shell {
             if let Some(session) = self.state.selected {
                 let pair_on = self
                     .state
-                    .sessions
-                    .iter()
-                    .find(|row| row.session.id == session)
+                    .row_of(session)
                     .and_then(|row| row.settings.pair.as_ref())
                     .is_some();
                 if pair_on && self.state.heads_requested.insert(session) {
@@ -3756,13 +3798,7 @@ impl Shell {
             if let Some((session, plan_turn)) = self.pending_approve.take()
                 && !self.state.plan_approve_in_flight(session)
             {
-                let settings = self
-                    .state
-                    .sessions
-                    .iter()
-                    .find(|row| row.session.id == session)
-                    .map(|row| row.settings.clone())
-                    .unwrap_or_default();
+                let settings = self.state.settings_of(session);
                 let mut build = settings.clone();
                 build.mode = AgentMode::Build;
                 let start = crate::agent::state::build_start_turn_with(
@@ -3926,6 +3962,12 @@ impl Shell {
             CloseChoice::Pending => {}
             CloseChoice::Cancelled => self.close = None,
             CloseChoice::KeepEdits => {
+                if let Some(notes) = self.save_notes_to_close() {
+                    if let Some(state) = &mut self.close {
+                        state.report.unsaved = vec![notes];
+                    }
+                    return;
+                }
                 self.ide.finish_restore();
                 self.finish_leave(ui.ctx());
             }
@@ -3978,7 +4020,15 @@ impl Shell {
             }
         }
         self.save_disk_only(&mut left);
+        left.extend(self.save_notes_to_close());
         left
+    }
+
+    fn relist_close(&mut self) {
+        let unsaved = self.close_report().unsaved;
+        if let Some(state) = &mut self.close {
+            state.report.unsaved = unsaved;
+        }
     }
 
     /// Save the workspaces that live only on disk. One whose snapshot has not been read yet is
@@ -4288,6 +4338,7 @@ impl Shell {
     ) -> crate::composer::place::Reserve {
         self.state.approvals.prepare(Some(SessionId(0)), "");
         self.state.approvals.allow.draft = self.draft.allow_all;
+        self.note_his_chats();
         self.state.approvals.limit_to(max.height(), cards);
         let attach_extra = crate::composer::extra_height(
             ui,
@@ -4374,6 +4425,9 @@ impl Shell {
         if let Some(decision) = output.decide {
             self.decide_approval(decision);
         }
+        if let Some(his) = output.his {
+            self.choose_his(his);
+        }
         if let Some(choice) = output.allow {
             self.choose_allow(SessionId(0), choice);
             self.draft.allow_all = self.state.approvals.allow.draft;
@@ -4391,6 +4445,7 @@ impl Shell {
         if output.attach_file {
             self.attach_clicked = true;
         }
+        self.assistant.talk.pressed |= output.talk;
         if output.settings_changed
             && let Some(settings) = output.settings
         {
@@ -4403,13 +4458,14 @@ impl Shell {
         if output.send
             && self.draft.creating.is_none()
             && crate::composer::draft_has_content(&self.draft.ui)
-            && let Some(port) = &mut self.port
-            && let Some(project) = &self.state.project
         {
-            self.draft.ui.last_error = None;
             if self.route == Route::Assistant {
+                self.draft.ui.last_error = None;
                 self.open_assistant_session();
-            } else {
+            } else if let Some(port) = &mut self.port
+                && let Some(project) = &self.state.project
+            {
+                self.draft.ui.last_error = None;
                 self.draft.creating = Some(port.create_session(project.id));
             }
         }
@@ -4438,12 +4494,7 @@ impl Shell {
             self.choose_allow(session, draft.allow_all);
         }
         if draft.chosen || self.assistant.state.session() != Some(session) {
-            if let Some(row) = self
-                .state
-                .sessions
-                .iter_mut()
-                .find(|row| row.session.id == session)
-            {
+            if let Some(row) = self.state.row_mut(session) {
                 row.settings = draft.settings.clone();
             }
             if let Some(port) = &mut self.port {
@@ -4469,7 +4520,7 @@ impl Shell {
     }
 
     fn interrupt_lead_turn(&mut self, session_id: SessionId) {
-        if self.route == Route::Assistant {
+        if self.assistant.state.session() == Some(session_id) {
             self.assistant.state.voice.stop_talking();
         }
         let turn = self
@@ -4625,6 +4676,7 @@ impl Shell {
     ) {
         use crate::composer::question::QuestionRequest;
         use forge_core::ipc_session::SessionCall;
+        let answers = matches!(request, QuestionRequest::Answer { .. });
         let call = match request {
             QuestionRequest::Answer { id, text } => SessionCall::QuestionAnswer {
                 session,
@@ -4637,6 +4689,9 @@ impl Shell {
             },
         };
         self.send_question(session, call);
+        if answers {
+            self.question_answered(session);
+        }
     }
 
     fn goal_request(&mut self, session: SessionId, request: crate::composer::GoalRequest) {
@@ -4673,6 +4728,9 @@ impl Shell {
         if let Some(decision) = output.decide {
             self.decide_approval(decision);
         }
+        if let Some(his) = output.his {
+            self.choose_his(his);
+        }
         if let Some(choice) = output.allow {
             self.choose_allow(session_id, choice);
         }
@@ -4707,6 +4765,7 @@ impl Shell {
         }
         if self.route == Route::Assistant {
             self.assistant_composed(session_id, &output);
+            self.assistant.talk.pressed |= output.talk;
         }
         if let Some(path) = output.remove_attachment
             && let Some(ui_state) = self.state.selected_ui()
@@ -4730,12 +4789,7 @@ impl Shell {
                 self.state.track_command(command, session_id);
             }
             // Optimistic update so the composer reflects the choice at once.
-            if let Some(row) = self
-                .state
-                .sessions
-                .iter_mut()
-                .find(|row| row.session.id == session_id)
-            {
+            if let Some(row) = self.state.row_mut(session_id) {
                 row.settings = settings;
             }
         }
@@ -4774,13 +4828,7 @@ impl Shell {
                 }
                 None => return,
             };
-            let settings = self
-                .state
-                .sessions
-                .iter()
-                .find(|row| row.session.id == session_id)
-                .map(|row| row.settings.clone())
-                .unwrap_or_default();
+            let settings = self.state.settings_of(session_id);
             let start = crate::agent::state::build_start_turn_with(
                 session_id,
                 prompt,
@@ -4802,13 +4850,7 @@ impl Shell {
                 prompt,
                 attachments,
             } => {
-                let settings = self
-                    .state
-                    .sessions
-                    .iter()
-                    .find(|row| row.session.id == session)
-                    .map(|row| row.settings.clone())
-                    .unwrap_or_default();
+                let settings = self.state.settings_of(session);
                 let start = crate::agent::state::build_start_turn_with(
                     session,
                     prompt,
@@ -4849,6 +4891,7 @@ impl Shell {
             crate::agent::queue::QueuedMessage {
                 prompt,
                 attachments,
+                spoken: false,
             },
             running,
         );
@@ -4872,13 +4915,7 @@ impl Shell {
             ui.queue.send_failed(message);
             return;
         };
-        let settings = self
-            .state
-            .sessions
-            .iter()
-            .find(|row| row.session.id == session)
-            .map(|row| row.settings.clone())
-            .unwrap_or_default();
+        let settings = self.state.settings_of(session);
         let start = crate::agent::state::build_start_turn_with(
             session,
             message.prompt.clone(),
@@ -4887,7 +4924,11 @@ impl Shell {
             message.attachments.clone(),
             None,
         );
-        let command = port.start_turn(start);
+        let command = if message.spoken {
+            port.start_spoken_turn(start)
+        } else {
+            port.start_turn(start)
+        };
         self.state.track_queue_send(command, session, message);
     }
 
@@ -4917,11 +4958,6 @@ fn parked_draft(draft: &DraftSession, root: &Path) -> ParkedDraft {
 fn draft_into(draft: &DraftSession, root: &Path, workspace: &mut ParkedWorkspace) {
     workspace.no_session_draft = parked_draft(draft, root);
     workspace.no_session_settings = Some(draft.settings.clone());
-}
-
-fn assistant_draft_into(draft: &DraftSession, root: &Path, workspace: &mut ParkedWorkspace) {
-    workspace.assistant_draft = parked_draft(draft, root);
-    workspace.assistant_settings = draft.chosen.then(|| draft.settings.clone());
 }
 
 fn restore_draft(draft: &mut DraftSession, parked: &ParkedDraft) -> bool {

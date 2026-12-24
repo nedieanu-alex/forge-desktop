@@ -43,6 +43,8 @@ pub enum FsDenied {
     NotAbsolute,
     #[error("the path is outside the project")]
     Outside,
+    #[error("the path is in the folder where Forge keeps its own data")]
+    Forge,
     #[error("writing inside {0} is not allowed")]
     Protected(&'static str),
     #[error("the path cannot be resolved: {0}")]
@@ -51,9 +53,42 @@ pub enum FsDenied {
     Root(String),
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum Bounds<'a> {
+    Inside(&'a Path),
+    Free { keep_out: &'a Path },
+}
+
+impl Bounds<'_> {
+    pub fn check(&self, path: &Path, write: bool) -> Result<PathBuf, FsDenied> {
+        match self {
+            Bounds::Inside(root) => confine(root, path, write),
+            Bounds::Free { keep_out } => outside(keep_out, path),
+        }
+    }
+
+    fn check_location(&self, path: &Path, write: bool) -> Result<PathBuf, FsDenied> {
+        match self {
+            Bounds::Inside(root) => inside_root(root, path, write),
+            Bounds::Free { keep_out } => outside(keep_out, path),
+        }
+    }
+}
+
+fn outside(keep_out: &Path, path: &Path) -> Result<PathBuf, FsDenied> {
+    if !path.is_absolute() {
+        return Err(FsDenied::NotAbsolute);
+    }
+    let resolved = resolve_lenient(path)?;
+    if resolved.starts_with(resolve_lenient(keep_out)?) {
+        return Err(FsDenied::Forge);
+    }
+    Ok(resolved)
+}
+
 pub fn decide_permission(
     mode: TurnMode,
-    root: &Path,
+    bounds: &Bounds<'_>,
     req: &PermissionRequest,
 ) -> PermissionDecision {
     let kind = req.kind.as_deref().unwrap_or("other");
@@ -70,11 +105,11 @@ pub fn decide_permission(
         return reject(format!("{kind} is not allowed in a read-only turn"));
     }
     let writes = WRITING_KINDS.contains(&kind);
-    if writes && req.locations.is_empty() {
+    if writes && req.locations.is_empty() && matches!(bounds, Bounds::Inside(_)) {
         return reject(NO_FILE.to_owned());
     }
     for location in &req.locations {
-        if let Err(denied) = inside_root(root, location, writes) {
+        if let Err(denied) = bounds.check_location(location, writes) {
             return reject(format!("{} {denied}", location.display()));
         }
     }

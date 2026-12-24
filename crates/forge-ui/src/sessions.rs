@@ -87,8 +87,10 @@ pub fn show_sessions(
     let ui = &mut panel;
     agent_region(ui, UiRegion::Sessions);
 
-    let header_h = theme.sizes.button - theme.space.s2;
-    let (header, _) = ui.allocate_exact_size(vec2(ui.available_width(), header_h), Sense::hover());
+    let (header, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), theme.title_row()),
+        Sense::hover(),
+    );
     ui.painter().text(
         egui::pos2(header.left() + theme.space.s8, header.center().y),
         egui::Align2::LEFT_CENTER,
@@ -112,14 +114,27 @@ pub fn show_sessions(
         vec2(new_w, theme.sizes.pill),
     );
     let plus = ui.interact(new_rect, ui.scope_id().with("sessions-new"), Sense::click());
-    ui.painter().rect_filled(
-        new_rect,
-        CornerRadius::same(theme.radii.r8),
-        if plus.hovered() {
+    let (fill, edge, ink) = if has_project {
+        let fill = if plus.hovered() {
             c.accent.lerp_to_gamma(crate::theme::IMAGE_UNTINTED, 0.12)
         } else {
             c.accent
-        },
+        };
+        (fill, Stroke::NONE, c.primary_text)
+    } else {
+        let fill = if plus.hovered() {
+            c.hover_strong
+        } else {
+            c.surface_2
+        };
+        (fill, Stroke::new(1.0, c.border_strong), c.text)
+    };
+    ui.painter().rect(
+        new_rect,
+        CornerRadius::same(theme.radii.r8),
+        fill,
+        edge,
+        StrokeKind::Inside,
     );
     let glyph = theme.sizes.icon_inline - 1.0;
     crate::icons::PLUS.paint(
@@ -131,14 +146,14 @@ pub fn show_sessions(
             ),
             vec2(glyph, glyph),
         ),
-        c.primary_text,
+        ink,
     );
     ui.painter().text(
         egui::pos2(new_rect.right() - theme.space.s10, new_rect.center().y),
         egui::Align2::RIGHT_CENTER,
         new_label,
         new_font,
-        c.primary_text,
+        ink,
     );
     if plus.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -176,36 +191,6 @@ pub fn show_sessions(
     let edit_response = edit_ui.add(edit);
     AgentControl::text_input("sessions.filter", "Filter sessions").attach(&edit_ui, &edit_response);
     ui.add_space(theme.space.s2);
-
-    if !has_project {
-        ui.add_space(theme.space.s22 + theme.space.s8);
-        ui.vertical_centered(|ui| {
-            ui.label(
-                RichText::new("Open a folder to start.")
-                    .size(theme.text.dense)
-                    .color(c.text_muted),
-            );
-            ui.label(
-                RichText::new("Sessions live in a project.")
-                    .size(theme.text.small)
-                    .color(c.text_disabled),
-            );
-            ui.add_space(theme.space.s10);
-            let open = ui
-                .add(crate::shell::primary_button(
-                    theme,
-                    crate::copy::MENU_OPEN_FOLDER,
-                ))
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            AgentControl::button("sessions.open_folder", crate::copy::MENU_OPEN_FOLDER)
-                .attach(ui, &open);
-            if open.clicked() {
-                // No project: the shell turns this into the folder picker.
-                output.new_session = true;
-            }
-        });
-        return output;
-    }
 
     let filtered = filter_sessions(rows, filter);
     let list_id = ui.unique_id();
