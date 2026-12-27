@@ -5,8 +5,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use forge_core::agent::{AgentEvent, SessionRow, SessionStatus, StartTurn, TurnId};
+use forge_core::brain::LessonId;
 use forge_core::engine::TurnEnd;
 use forge_core::ipc::EngineInfo;
+use forge_core::ipc_brain::{BrainCall, BrainReply, CHANGED_KIND};
 use forge_core::{Event, Project, SessionId, Topic};
 
 use crate::heads::diff_view::{DiffViewState, SharedMarks};
@@ -15,6 +17,7 @@ use crate::heads::model::{HeadsModel, head_display_name, role_verb};
 use crate::agent::port::{PortConnection, PortEvent, PortOperation, PortOutcome};
 use crate::agent::queue::QueuedMessage;
 use crate::agent::switcher::{LinkRow, SwitcherState};
+use crate::transcript::missing::{Answer, SkillCalls};
 use crate::transcript::{TranscriptModel, VirtualList};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -256,6 +259,12 @@ pub struct AgentState {
     pub command_issuers: HashMap<crate::agent::port::PortCommandId, SessionId>,
     pub head_sends: HashMap<crate::agent::port::PortCommandId, (SessionId, String)>,
     pub pending_transcripts: HashMap<crate::agent::port::PortCommandId, SessionId>,
+    /// Calls from the lesson rows of a chat, sent by the shell on the next frame.
+    pub lesson_calls: Vec<BrainCall>,
+    /// What the chat's notes about missing skills ask for.
+    pub skill_calls: SkillCalls,
+    /// The ones that are out, with the chat each was pressed in.
+    pub lesson_sent: HashMap<crate::agent::port::PortCommandId, Option<SessionId>>,
     /// Highest applied event seq. Daemon events at or below it are replays and dropped,
     /// so a resubscribe after a reconnect never folds the same event twice.
     pub last_seq: u64,
@@ -348,6 +357,9 @@ impl Default for AgentState {
             command_issuers: HashMap::new(),
             head_sends: HashMap::new(),
             pending_transcripts: HashMap::new(),
+            lesson_calls: Vec::new(),
+            skill_calls: SkillCalls::default(),
+            lesson_sent: HashMap::new(),
             last_seq: 0,
             deleted_sessions: std::collections::HashSet::new(),
             pending_open_root: None,
@@ -723,6 +735,85 @@ impl AgentState {
         self.ui_for(session).transcript_load = TranscriptLoad::Loading;
     }
 
+    /// The lessons whose chat rows have fallen behind, to ask the brain about.
+    pub fn take_stale_lessons(&mut self) -> Vec<LessonId> {
+        let mut ids: Vec<LessonId> = self
+            .session_ui
+            .values_mut()
+            .flat_map(|ui| ui.model.take_stale_lessons())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
+    /// Whether a note about missing skills has to be checked against the skills again.
+    pub fn take_stale_skills(&mut self) -> bool {
+        let mut stale = false;
+        for ui in self.session_ui.values_mut() {
+            stale |= ui.model.take_stale_skills();
+        }
+        stale
+    }
+
+    fn apply_skills(
+        &mut self,
+        command: crate::agent::port::PortCommandId,
+        result: &Result<PortOutcome, String>,
+    ) {
+        let answer = self.skill_calls.apply(command, result);
+        for ui in self.session_ui.values_mut() {
+            match &answer {
+                Answer::Nothing => return,
+                Answer::Stale => ui.model.mark_skills_stale(),
+                Answer::Usable(usable) => ui.model.refresh_skills(usable),
+                Answer::Refused(why) => ui.model.skills_refused(why),
+            }
+        }
+    }
+
+    /// A call of a chat row went out: its answer, or its failure, belongs to that chat.
+    pub fn lesson_call_sent(&mut self, command: crate::agent::port::PortCommandId) {
+        self.lesson_sent.insert(command, self.selected);
+    }
+
+    /// The Brain page's own calls pass here too; it shows what became of them itself.
+    fn apply_brain(
+        &mut self,
+        command: crate::agent::port::PortCommandId,
+        result: &Result<PortOutcome, String>,
+    ) {
+        let chat = self.lesson_sent.remove(&command);
+        let (call, reply) = match result {
+            Ok(PortOutcome::Brain { call, reply }) => (call, reply),
+            Ok(_) => return,
+            Err(message) => {
+                if let Some(session) = chat.flatten() {
+                    self.ui_for(session).last_error = Some(message.clone());
+                }
+                return;
+            }
+        };
+        if let (BrainCall::Lessons { ids }, BrainReply::Lessons { lessons }) = (call, reply) {
+            for ui in self.session_ui.values_mut() {
+                ui.model.refresh_lessons(ids, lessons);
+            }
+            return;
+        }
+        let reads = matches!(
+            call,
+            BrainCall::Page { .. } | BrainCall::Search { .. } | BrainCall::Export { .. }
+        );
+        for ui in self.session_ui.values_mut() {
+            if chat.is_some() {
+                ui.model.lesson_answered(call, reply);
+            }
+            if !reads {
+                ui.model.mark_lessons_stale();
+            }
+        }
+    }
+
     pub fn running_count(&self) -> usize {
         running_count_including_heads(self)
     }
@@ -761,6 +852,11 @@ impl AgentState {
                         ui.context.reset_connection();
                     }
                     self.pairs.reset_connection();
+                    self.lesson_sent.clear();
+                    self.skill_calls = SkillCalls::default();
+                    for ui in self.session_ui.values_mut() {
+                        ui.model.mark_skills_stale();
+                    }
                     self.activity.reset_connection();
                 }
                 self.connection = connection.clone();
@@ -781,6 +877,11 @@ impl AgentState {
         operation: PortOperation,
         result: &Result<PortOutcome, String>,
     ) {
+        self.apply_skills(command, result);
+        if operation == PortOperation::Brain {
+            self.apply_brain(command, result);
+            return;
+        }
         self.pairs.on_command(command, result);
         if let Some((session, error)) = self.approvals.allow.apply(command, result) {
             if let Some(error) = error.filter(|_| session.0 != 0) {
@@ -939,13 +1040,10 @@ impl AgentState {
                             self.diff_view = None;
                             return;
                         }
-                        if let Some(row) = self
-                            .heads
-                            .get(lead)
-                            .and_then(|model| model.head(diff.head))
-                            .map(|head| head.row.clone())
+                        if let Some(head) =
+                            self.heads.get(lead).and_then(|model| model.head(diff.head))
                         {
-                            view = view.with_head_row(&row);
+                            view = view.with_head(head);
                         }
                         self.diff_view = Some(view);
                     }
@@ -1479,6 +1577,24 @@ impl AgentState {
         }
         if self.activity.apply_event(event) {
             return;
+        }
+        if event.kind == CHANGED_KIND {
+            for ui in self.session_ui.values_mut() {
+                ui.model.mark_lessons_stale();
+            }
+            return;
+        }
+        let skills_changed = event.kind == forge_core::surface::library::SKILL_CHANGED
+            || (event.kind == forge_core::surface::settings::SETTINGS_CHANGED
+                && event
+                    .payload
+                    .get("key")
+                    .and_then(|key| key.as_str())
+                    .is_some_and(|key| key.starts_with("skills.") || key.starts_with("packs.")));
+        if skills_changed {
+            for ui in self.session_ui.values_mut() {
+                ui.model.mark_skills_stale();
+            }
         }
         if event.kind == forge_core::surface::projects::SWITCH_EVENT {
             self.fold_project_switch(event);

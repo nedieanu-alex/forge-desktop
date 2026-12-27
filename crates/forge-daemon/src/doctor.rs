@@ -476,7 +476,7 @@ async fn assemble(data: &DataDir, exe_dir: &Path, live: Live) -> DoctorReport {
             data_dir: home.path(data.root()),
             source: live.source,
             exe_dir: home.path(exe_dir),
-            pointer_file: home.path(&exe_dir.join(resolve::POINTER_FILE_NAME)),
+            pointer_file: home.path(&resolve::pointer_file(exe_dir)),
             on_system_drive: resolve::is_on_system_drive(data.root()),
             db: home.path(&data.db_path()),
             install_dir: home.path(exe_dir),

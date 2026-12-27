@@ -1,6 +1,6 @@
 use super::{
-    approval, artifacts, assistant, bench, browser, compact, editor, engines, evidence, goal,
-    grants, handoff, heads, health, index, info, ledger, library, mcp, pc, planner, plugins,
+    approval, artifacts, assistant, bench, brain, browser, compact, editor, engines, evidence,
+    goal, grants, handoff, heads, health, index, info, ledger, library, mcp, pc, planner, plugins,
     projects, question, remote, repo, retry, seo, sessions, settings, terminal, themes, vault,
     verify, view, workflows,
 };
@@ -8,6 +8,7 @@ use crate::browser::describe;
 use crate::hydra::{HeadCall, McpCap};
 use crate::index::IndexCall;
 use crate::ipc::Request;
+use crate::ipc_brain::BrainCall;
 use crate::ipc_browser::{BrowserAdmin, BrowserRequest};
 use crate::ipc_editor::{EditorCall, FileOp};
 use crate::ipc_m8::McpCall;
@@ -96,6 +97,7 @@ pub fn later_ids() -> Vec<&'static str> {
         health::LATER,
         pc::LATER,
         bench::LATER,
+        brain::LATER,
     ]
     .concat()
 }
@@ -150,6 +152,7 @@ pub fn exposure(req: &Request) -> Exposure {
             Exposure::NotForAgents(NotForAgents::WindowHost)
         }
         Request::Session { call } => session_exposure(call),
+        Request::Brain { call } => brain_exposure(call),
         Request::Settings { call } => match call {
             SettingsCall::Read { .. } => settings::EXPOSE_READ,
             SettingsCall::Set(_) => settings::EXPOSE_SET,
@@ -185,6 +188,29 @@ pub fn exposure(req: &Request) -> Exposure {
         Request::View { call } => view::exposure(call),
         Request::Pc { call } => pc::exposure(call),
         Request::Find { .. } => Exposure::Door,
+    }
+}
+
+#[deny(
+    clippy::wildcard_enum_match_arm,
+    clippy::match_wildcard_for_single_variants
+)]
+fn brain_exposure(call: &BrainCall) -> Exposure {
+    match call {
+        BrainCall::Search { .. } => brain::EXPOSE_BRAIN,
+        BrainCall::Learn { .. } => brain::EXPOSE_LEARN,
+        BrainCall::Used { .. } => brain::EXPOSE_USED,
+        BrainCall::Correct { .. } => brain::EXPOSE_CORRECT,
+        BrainCall::Keep { .. } => brain::EXPOSE_KEEP,
+        BrainCall::Refuse { .. } => brain::EXPOSE_REFUSE,
+        BrainCall::Switch { .. } => brain::EXPOSE_SWITCH,
+        BrainCall::Delete { .. } => brain::EXPOSE_DELETE,
+        BrainCall::Learning { .. } => brain::EXPOSE_LEARNING,
+        BrainCall::Export { .. } => brain::EXPOSE_EXPORT,
+        BrainCall::Page { .. } | BrainCall::Lessons { .. } => {
+            Exposure::NotForAgents(NotForAgents::WindowHost)
+        }
+        BrainCall::DeleteAll { .. } => Exposure::NotForAgents(NotForAgents::PeopleOnly),
     }
 }
 
@@ -292,6 +318,7 @@ pub fn request_cap(req: &Request) -> Option<&McpCap> {
         | Request::UiHost
         | Request::UiAnswer { .. }
         | Request::Session { .. }
+        | Request::Brain { .. }
         | Request::Settings { .. }
         | Request::Editor { .. }
         | Request::Approval { .. } => None,

@@ -9,7 +9,7 @@ use crate::editor::state::Editor;
 use crate::editor::view::{EditorOutput, EditorView};
 use crate::icons::Icon;
 use crate::ide::agent_id::path_hex;
-use crate::ide::file_icons::FileIcons;
+use crate::ide::file_icons::{Entry, FileIcons};
 use crate::kit::StateDot;
 use crate::theme::{Theme, font_medium, font_regular};
 
@@ -302,11 +302,13 @@ impl Tabs {
         AgentControl::tab(format!("editor.vtab:{key}"), &tab.label)
             .selected(active)
             .attach(ui, &response);
-        AgentControl::button(
-            format!("editor.vtab.close:{key}"),
-            format!("Close {}", tab.label),
-        )
-        .attach(ui, &close);
+        if let Some(close) = &close {
+            AgentControl::button(
+                format!("editor.vtab.close:{key}"),
+                format!("Close {}", tab.label),
+            )
+            .attach(ui, close);
+        }
         if reveal && active {
             response.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
         }
@@ -314,7 +316,7 @@ impl Tabs {
             self.virtual_active = Some(tab.id);
             output.virtual_activated = Some(tab.id);
         }
-        if close.clicked() || response.middle_clicked() || close.middle_clicked() {
+        if response.middle_clicked() || pressed(close.as_ref()) {
             output.virtual_closed = Some(tab.id);
         }
     }
@@ -396,12 +398,14 @@ impl Tabs {
                             self.virtual_active = None;
                             output.activated = Some(index);
                         }
-                        AgentControl::button(
-                            format!("editor.tab.close:{hex}"),
-                            format!("Close {name}"),
-                        )
-                        .attach(ui, &close);
-                        if close.clicked() || response.middle_clicked() || close.middle_clicked() {
+                        if let Some(close) = &close {
+                            AgentControl::button(
+                                format!("editor.tab.close:{hex}"),
+                                format!("Close {name}"),
+                            )
+                            .attach(ui, close);
+                        }
+                        if response.middle_clicked() || pressed(close.as_ref()) {
                             output.close_requested = Some(index);
                         }
                     }
@@ -540,12 +544,16 @@ fn strip_fades<R>(ui: &Ui, theme: &Theme, scroll: &egui::scroll_area::ScrollArea
     }
 }
 
+fn pressed(close: Option<&egui::Response>) -> bool {
+    close.is_some_and(|close| close.clicked() || close.middle_clicked())
+}
+
 fn tab_chrome(
     ui: &mut Ui,
     theme: &Theme,
     spec: &TabSpec<'_>,
     id: impl std::hash::Hash + std::fmt::Debug,
-) -> (Rect, egui::Response, egui::Response) {
+) -> (Rect, egui::Response, Option<egui::Response>) {
     let c = theme.colors;
     let font = if spec.active {
         font_medium(theme.text.button)
@@ -559,12 +567,15 @@ fn tab_chrome(
         .x;
     let glyph = theme.sizes.icon_small;
     let dot = theme.sizes.chip_dot_large;
+    let file_glyph = theme.sizes.icon_inline;
     let mut lead = 0.0;
     if spec.dot.is_some() {
         lead += dot + theme.space.s6;
     }
-    if spec.icon.is_some() || spec.file_icon.is_some() {
+    if spec.icon.is_some() {
         lead += glyph + theme.space.s6;
+    } else if spec.file_icon.is_some() {
+        lead += file_glyph + theme.space.s6;
     }
     let pad = theme.space.s10;
     let width = pad + lead + label_width + theme.space.s8 + glyph + pad;
@@ -575,12 +586,20 @@ fn tab_chrome(
         pos2(rect.right() - pad - glyph / 2.0, rect.center().y),
         vec2(theme.space.s16, theme.space.s16),
     );
-    let close = ui.interact(
-        close_rect,
-        ui.scope_id().with((&id, "close")),
-        Sense::click(),
-    );
-    let hot = response.hovered() || close.hovered();
+    // A close button the strip's edge cuts through is a sliver that would close a file the
+    // person barely sees, so it is offered only whole.
+    let view = ui.clip_rect().x_range();
+    let cut = view.intersects(close_rect.x_range())
+        && !(view.min <= close_rect.left() + 0.5 && close_rect.right() <= view.max + 0.5);
+    let close = (!cut).then(|| {
+        ui.interact(
+            close_rect,
+            ui.scope_id().with((&id, "close")),
+            Sense::click(),
+        )
+    });
+    let over_close = close.as_ref().is_some_and(egui::Response::hovered);
+    let hot = response.hovered() || over_close;
     let painter = ui.painter_at(rect);
     if spec.active {
         painter.rect_filled(rect, CornerRadius::same(theme.radii.r8), c.surface);
@@ -601,17 +620,18 @@ fn tab_chrome(
         );
         x += glyph + theme.space.s6;
     } else if let Some(icons) = spec.file_icon {
-        if ui.is_rect_visible(rect)
-            && let Some(texture) = icons.texture_for(ui.ctx(), spec.label, glyph)
-        {
-            painter.image(
-                texture.id(),
-                Rect::from_min_size(pos2(x, rect.center().y - glyph / 2.0), vec2(glyph, glyph)),
-                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                crate::theme::IMAGE_UNTINTED,
+        if ui.is_rect_visible(rect) {
+            let at = pos2(x, rect.center().y);
+            icons.paint(
+                &painter,
+                theme,
+                Entry::File(spec.label),
+                at,
+                file_glyph,
+                false,
             );
         }
-        x += glyph + theme.space.s6;
+        x += file_glyph + theme.space.s6;
     }
     painter.text(
         pos2(x, rect.center().y),
@@ -630,11 +650,7 @@ fn tab_chrome(
         crate::icons::CLOSE.paint(
             ui,
             Rect::from_center_size(close_rect.center(), vec2(glyph, glyph)),
-            if close.hovered() {
-                c.text
-            } else {
-                c.text_muted
-            },
+            if over_close { c.text } else { c.text_muted },
         );
     }
     (rect, response, close)

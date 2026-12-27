@@ -255,6 +255,8 @@ pub struct Role {
     pub label: &'static str,
     pub access: Access,
     pub verb: &'static str,
+    /// What it is good for, as the person reads it.
+    pub purpose: &'static str,
     pub instructions: &'static str,
 }
 
@@ -265,6 +267,7 @@ pub const ROLES: [Role; 5] = [
         label: "Worker",
         access: Access::Edit,
         verb: "building",
+        purpose: "Builds",
         instructions: "Work only in this folder; commit early (`git add -A && git commit`); never push; never touch `.git`. Implement the brief with targeted edits, run the relevant checks, and report files changed and verification.",
     },
     Role {
@@ -272,6 +275,7 @@ pub const ROLES: [Role; 5] = [
         label: "Tester",
         access: Access::Edit,
         verb: "testing",
+        purpose: "Writes and runs tests",
         instructions: "Work only in this folder; commit early (`git add -A && git commit`); never push; never touch `.git`. Write and run the tests named in the brief. Touch non-test code only when the brief explicitly says to.",
     },
     Role {
@@ -279,6 +283,7 @@ pub const ROLES: [Role; 5] = [
         label: "Reviewer",
         access: Access::ReadOnly,
         verb: "reviewing",
+        purpose: "Reads and reports",
         instructions: "Review the work the brief names against its requirements. Report findings by priority, with file:line and severity; do not edit files.",
     },
     Role {
@@ -286,6 +291,7 @@ pub const ROLES: [Role; 5] = [
         label: "Architect",
         access: Access::ReadOnly,
         verb: "planning",
+        purpose: "Plans before a big change",
         instructions: "Produce a plan only; your answer is the plan. Read the code you cite and do not edit files.",
     },
     Role {
@@ -293,6 +299,7 @@ pub const ROLES: [Role; 5] = [
         label: "Scout",
         access: Access::ReadOnly,
         verb: "exploring",
+        purpose: "Finds things in the code",
         instructions: "Explore read-only and answer with file references. Do not edit files.",
     },
 ];
@@ -581,6 +588,8 @@ pub struct RoleDef {
     pub index: bool,
     pub mcp: bool,
     pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<String>>,
 }
 
 impl RoleDef {
@@ -589,7 +598,7 @@ impl RoleDef {
         RoleDef {
             id: role.id.clone(),
             label: role.label.to_owned(),
-            purpose: format!("Head role for {}", role.verb),
+            purpose: role.purpose.to_owned(),
             access: role.access,
             mode: if edit {
                 AgentMode::Build
@@ -599,6 +608,7 @@ impl RoleDef {
             index: true,
             mcp: false,
             prompt: role.instructions.to_owned(),
+            skills: None,
         }
     }
 

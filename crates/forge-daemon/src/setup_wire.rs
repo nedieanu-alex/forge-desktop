@@ -1,7 +1,7 @@
 use forge_core::agent::AgentMode;
 use forge_core::index::IndexCall;
 use forge_core::ipc::Request;
-use forge_core::ipc_m8::{LibraryCall, McpCall, PlannerCall, Where};
+use forge_core::ipc_m8::{EVERY_SKILL, LibraryCall, McpCall, PlannerCall, RoleDoc, Where};
 use forge_core::ipc_plugins::PluginCall;
 use forge_core::ipc_session::SessionCall;
 use forge_core::settings::TOOLS_DIR;
@@ -60,6 +60,33 @@ fn asked_nothing(err: SurfaceError) -> SurfaceError {
         message: format!("{}; nothing was asked", err.message),
         ..err
     }
+}
+
+/// Refused before the card, so nobody is asked about an agent that would not be saved.
+async fn refuse_unknown_skills(shared: &Shared, doc: &RoleDoc) -> Result<(), SurfaceError> {
+    let actor = crate::surface_wire::current_actor();
+    let refusal = crate::library_wire::unknown_skills(shared, actor, Where::Yours, doc)
+        .await
+        .map_err(|err| internal(&err.message))?;
+    match refusal {
+        Some(refusal) => Err(refused(
+            refusal.to_string(),
+            forge_core::surface::library::UNKNOWN_SKILL_NEXT,
+        )),
+        None => Ok(()),
+    }
+}
+
+async fn yours_save(
+    shared: &Shared,
+    doc: &RoleDoc,
+    rev: Option<u64>,
+) -> Result<crate::library_wire::YoursSave, SurfaceError> {
+    let actor = crate::surface_wire::current_actor();
+    crate::library_wire::check_yours(shared, actor, &doc.id, rev)
+        .await
+        .map_err(|err| internal(&err.message))?
+        .map_err(|refusal| refused(refusal.to_string(), "save again with \"at\": \"project\""))
 }
 
 /// Checks an agent's Forge-setup call before the person is asked and returns the lines the
@@ -175,7 +202,15 @@ pub(crate) async fn card_notes(
             .map_err(|err| internal(&err.to_string()))?;
             let mut notes = vec![format!("app-wide folder: {}", folder.display())];
             match call {
-                LibraryCall::RoleSave { doc, .. } => {
+                LibraryCall::RoleSave { doc, rev, .. } => {
+                    let found = yours_save(shared, doc, *rev).await?;
+                    refuse_unknown_skills(shared, doc).await?;
+                    if found.wins_over_project {
+                        notes.push(format!(
+                            "this project has an agent `{}` too; this one wins over it",
+                            doc.id.as_str()
+                        ));
+                    }
                     let yes = |on: bool| if on { "yes" } else { "no" };
                     notes.push(format!(
                         "heads in this role: edit files {} · code index {} · MCP servers {} · mode {}",
@@ -183,6 +218,16 @@ pub(crate) async fn card_notes(
                         yes(doc.index),
                         yes(doc.mcp),
                         mode_word(doc.mode)
+                    ));
+                    let skills = match &doc.skills {
+                        Some(asked) => {
+                            Some(asked.clone()).filter(|list| list != &[EVERY_SKILL.to_owned()])
+                        }
+                        None => found.kept,
+                    };
+                    notes.push(skills.map_or_else(
+                        || "skills: every one that is on".to_owned(),
+                        |list| format!("skills: {}", list.join(", ")),
                     ));
                     notes.extend(first_lines("prompt", &doc.prompt));
                 }

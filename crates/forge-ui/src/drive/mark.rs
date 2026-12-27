@@ -7,6 +7,8 @@ use forge_core::ProjectId;
 use forge_core::ui_drive::UiRegion;
 
 pub const VIEW_ONLY_CLASS: &str = "forge.view_only";
+/// Tag of a `Ui` whose content scrolls under other controls.
+pub const SCROLLED: &str = "forge.scrolled";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ControlRole {
@@ -172,11 +174,26 @@ impl<'a> AgentControl<'a> {
             Some(selected) => WidgetInfo::selected(role, enabled, selected, label),
             None => WidgetInfo::labeled(role, enabled, label),
         });
+        // In content that scrolls under other controls, only what shows is reported, so a
+        // click is never aimed at what lies over the rest.
+        let seen = ui
+            .stack()
+            .iter()
+            .any(|stack| stack.tags().contains(SCROLLED))
+            .then_some(response.interact_rect);
         let written = ui
             .ctx()
             .accesskit_node_builder(response.id, |node| {
                 node.set_role(role);
                 node.set_author_id(self.id.as_ref());
+                if let Some(seen) = seen {
+                    node.set_bounds(egui::accesskit::Rect {
+                        x0: seen.min.x.into(),
+                        y0: seen.min.y.into(),
+                        x1: seen.max.x.into(),
+                        y1: seen.max.y.into(),
+                    });
+                }
                 if !enabled {
                     node.set_disabled();
                     if let Some(reason) = self.reason {

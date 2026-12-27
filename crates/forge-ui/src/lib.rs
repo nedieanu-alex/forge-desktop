@@ -7,6 +7,7 @@ pub mod artifacts;
 pub mod assistant;
 pub mod automations;
 pub mod backdrop;
+pub mod brain;
 pub mod browser;
 pub mod cells;
 pub mod chrome;

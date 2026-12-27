@@ -142,12 +142,25 @@ fn folder_url(path: &Path) -> String {
     let text = path
         .to_string_lossy()
         .replace('\\', "/")
+        .replace('%', "%25")
         .replace(' ', "%20");
     if text.starts_with('/') {
         format!("file://{text}")
     } else {
         format!("file:///{text}")
     }
+}
+
+/// The path [`open_folder`] wrote as an address.
+pub fn path_of(url: &str) -> Option<PathBuf> {
+    let text = url.strip_prefix("file://")?;
+    let text = if cfg!(windows) {
+        // Explorer reads `/` as the start of a switch.
+        text.strip_prefix('/')?.replace('/', "\\")
+    } else {
+        text.to_owned()
+    };
+    Some(PathBuf::from(text.replace("%20", " ").replace("%25", "%")))
 }
 
 fn start_reads(state: &mut State, port: &mut dyn AgentPort, cx: &Cx<'_>) {
@@ -189,7 +202,7 @@ fn measure(state: &mut State, ctx: &egui::Context, dir: PathBuf) {
     }
 }
 
-pub(crate) fn open_folder(ctx: &egui::Context, path: &Path) {
+pub fn open_folder(ctx: &egui::Context, path: &Path) {
     ctx.open_url(egui::OpenUrl::same_tab(folder_url(path)));
 }
 

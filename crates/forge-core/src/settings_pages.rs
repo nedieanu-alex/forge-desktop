@@ -33,8 +33,8 @@ pub const SETTINGS_SECTIONS: [SettingsSection; 10] = [
     },
     SettingsSection {
         title: "Agents and pairs",
-        summary: "Roles and Hydra pairs",
-        parts: &["agents", "pairs"],
+        summary: "Who does the work",
+        parts: &["agents"],
     },
     SettingsSection {
         title: "Skills",
@@ -68,7 +68,7 @@ pub const SETTINGS_SECTIONS: [SettingsSection; 10] = [
     },
 ];
 
-pub const SETTINGS_PAGES: [PageInfo; 17] = [
+pub const SETTINGS_PAGES: [PageInfo; 16] = [
     PageInfo {
         slug: "general",
         title: "General",
@@ -100,16 +100,12 @@ pub const SETTINGS_PAGES: [PageInfo; 17] = [
         ],
     },
     PageInfo {
-        slug: "pairs",
-        title: "Hydra pairs",
-        summary: "Leads, heads, recipes",
-        keywords: &["hydra", "lead", "head", "recipe", "team", "pair"],
-    },
-    PageInfo {
         slug: "agents",
-        title: "Agents",
-        summary: "Roles heads can run as",
-        keywords: &["role", "head", "agent", "acp", "custom"],
+        title: "Agents and pairs",
+        summary: "Who does the work",
+        keywords: &[
+            "role", "head", "agent", "acp", "custom", "hydra", "lead", "recipe", "team", "pair",
+        ],
     },
     PageInfo {
         slug: "skills",
@@ -211,7 +207,12 @@ pub struct SettingHit {
     pub summary: String,
 }
 
+/// The pairs had a page of their own; what still names it lands on the page it joined.
 pub fn page(slug: &str) -> Option<&'static PageInfo> {
+    let slug = match slug {
+        "pairs" => "agents",
+        other => other,
+    };
     SETTINGS_PAGES.iter().find(|page| page.slug == slug)
 }
 
@@ -227,7 +228,7 @@ pub fn page_for_key(key: &str) -> &'static str {
         ("plugins.", "plugins"),
         ("workspace.grant", "permissions"),
         ("pc.", "permissions"),
-        ("pair.", "pairs"),
+        ("pair.", "agents"),
         ("index.", "code_index"),
         ("automations.", "automations"),
         ("updates.", "updates"),

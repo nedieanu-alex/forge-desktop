@@ -79,7 +79,7 @@ pub fn show_status_bar(
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(theme.space.s14);
             ui.label(
-                RichText::new("Forge 0.1")
+                RichText::new(concat!("Forge ", env!("CARGO_PKG_VERSION")))
                     .font(font_regular(theme.text.meta))
                     .color(c.text_muted),
             );

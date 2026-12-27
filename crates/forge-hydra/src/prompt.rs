@@ -1,15 +1,20 @@
-use forge_core::hydra::{Access, HeadSlug, HydraPair, Role, role};
+use forge_core::hydra::{Access, HeadSlug, HydraPair, Role, RoleDef, role};
 
 pub const LEAD_PREFIX_CAP: usize = 5000;
 const ROLE_NOTE_CAP: usize = 150;
+const ROLE_NAME_CAP: usize = 60;
 const ROLE_LIST_CAP: usize = 12;
 
 pub const LEAD_REMINDER: &str = "[forge] You still lead this Hydra pair: delegate by default and match the team to the task. Do the work yourself only when the user asks you to, or for a plain question or a tiny lookup.";
 
 const LAST_MESSAGE: &str = "Your last message is what the lead gets, cut at 4,000 characters: put the most important first.";
 
-pub fn lead_prefix(pair: &HydraPair) -> String {
-    let view = pair.view();
+/// `roles` holds the pair's agents that exist in this project; a custom one that is not in
+/// it is left out.
+pub fn lead_prefix(pair: &HydraPair, roles: &[RoleDef]) -> String {
+    let mut view = pair.view_with(roles);
+    view.roles
+        .retain(|entry| role(&entry.id).is_some() || roles.iter().any(|def| def.id == entry.id));
     let mut lines = Vec::new();
     let mut planners = Vec::new();
     let mut editors = Vec::new();
@@ -38,8 +43,18 @@ pub fn lead_prefix(pair: &HydraPair) -> String {
                 }
             }
             None => {
+                let access = match entry.access {
+                    Access::Edit => "edits files in its own worktree",
+                    Access::ReadOnly => "read-only",
+                };
+                let purpose = roles
+                    .iter()
+                    .find(|def| def.id == entry.id)
+                    .map_or("", |def| def.purpose.trim());
                 lines.push(format!(
-                    "- {id}: custom role of this pair; its own instructions apply when you create a head"
+                    "- {id} ({}): {}; {access}",
+                    shorten(&entry.label, ROLE_NAME_CAP),
+                    shorten(purpose.trim_end_matches('.'), ROLE_NOTE_CAP)
                 ));
                 editors.push(id);
             }
@@ -50,6 +65,9 @@ pub fn lead_prefix(pair: &HydraPair) -> String {
             "- and {} more roles; ask the heads tool for the full list",
             view.roles.len() - ROLE_LIST_CAP
         ));
+    }
+    if lines.is_empty() {
+        lines.push("- none of this pair's agents exists in this project".to_owned());
     }
     let planners = planners.join(" / ");
     let editors = editors.join(" / ");

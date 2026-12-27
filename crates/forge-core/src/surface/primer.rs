@@ -20,7 +20,8 @@ const NO_LEDGER_PCT: u64 = 50;
 const TOOLS_LINE: &str = "Forge tools: forge_find(\"words\") lists what you can read and do here, \
 including setting Forge up (Hydra pairs, roles, skills, MCP servers, plugins, settings); \
 forge_read(resource), forge_do(action, input), forge_wait(topics, session), forge_batch(steps). \
-Ids are integers. Errors say how to fix the call.";
+Ids are integers. Errors say how to fix the call. \
+To show a page: browser_navigate, browser.show, not Chrome.";
 
 const HIGH_LINE: &str = "Context is high: update the ledger (forge_do(\"session.ledger.patch\", …)), \
 then forge_do(\"session.compact\", {\"then\": \"<next step>\"}) or forge_do(\"session.handoff\", {\"brief\": \"…\"}).";
@@ -46,6 +47,10 @@ pub struct PrimerFacts<'a> {
     pub ledger: Option<&'a str>,
     pub is_head: bool,
     pub tools: bool,
+    /// Learning is on: the standing line about saving a lesson.
+    pub brain: bool,
+    /// A moment the last turn left worth a lesson.
+    pub moment: Option<&'a str>,
 }
 
 fn clamp_bytes(text: &str, max: usize) -> String {
@@ -102,8 +107,26 @@ pub fn primer(facts: &PrimerFacts<'_>) -> String {
     if high {
         lines.push(high_line(facts).to_owned());
     }
+    let mut used: usize = lines.iter().map(|line| line.len() + 1).sum();
+    if facts.tools {
+        used += TOOLS_LINE.len() + 1;
+    }
+    let mut fits = |line: &str| {
+        let fits = used + line.len() <= PRIMER_MAX_BYTES;
+        if fits {
+            used += line.len() + 1;
+        }
+        fits
+    };
+    if let Some(moment) = facts.moment.filter(|line| fits(line)) {
+        lines.push(moment.to_owned());
+    }
+    let standing = facts.tools && facts.brain && !high && fits(super::brain::PRIMER_LINE);
     if facts.tools {
         lines.push(TOOLS_LINE.to_owned());
+    }
+    if standing {
+        lines.push(super::brain::PRIMER_LINE.to_owned());
     }
     lines.join("\n")
 }

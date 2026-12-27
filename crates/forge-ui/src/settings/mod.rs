@@ -22,7 +22,6 @@ pub mod install_map;
 pub mod kit;
 pub mod mcp;
 pub mod outline;
-pub mod pairs;
 mod parts;
 pub mod permissions;
 pub mod plan_usage;
@@ -50,7 +49,6 @@ pub enum Page {
     General,
     Appearance,
     Engines,
-    Pairs,
     Agents,
     Skills,
     Mcp,
@@ -67,11 +65,10 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 17] = [
+    pub const ALL: [Page; 16] = [
         Page::General,
         Page::Appearance,
         Page::Engines,
-        Page::Pairs,
         Page::Agents,
         Page::Skills,
         Page::Mcp,
@@ -111,7 +108,8 @@ impl Page {
     }
 
     pub fn from_slug(slug: &str) -> Option<Page> {
-        Page::ALL.into_iter().find(|page| page.slug() == slug)
+        let info = forge_core::settings_pages::page(slug)?;
+        Page::ALL.into_iter().find(|page| page.slug() == info.slug)
     }
 
     pub fn later(self) -> Option<&'static str> {
@@ -134,9 +132,11 @@ fn resolve_page(name: &str) -> Option<Page> {
             .to_lowercase()
     };
     let wanted = key(name);
-    Page::ALL
-        .into_iter()
-        .find(|page| key(page.slug()) == wanted || key(page.title()) == wanted)
+    Page::from_slug(&wanted).or_else(|| {
+        Page::ALL
+            .into_iter()
+            .find(|page| key(page.slug()) == wanted || key(page.title()) == wanted)
+    })
 }
 
 pub fn open_at(state: &mut SettingsState, page: Option<&str>, query: Option<&str>) {
@@ -155,7 +155,6 @@ pub struct SettingsState {
     pub general: general::State,
     pub appearance: appearance::State,
     pub engines: engines::State,
-    pub pairs: pairs::State,
     pub agents: agents::State,
     pub skills: skills::State,
     pub mcp: mcp::State,
@@ -185,6 +184,11 @@ impl SettingsState {
         }
     }
 
+    /// Send what a page still has to send after an answer, on screen or not.
+    pub fn flush(&mut self, port: &mut dyn AgentPort) {
+        self.agents.flush(port);
+    }
+
     pub fn background_busy(&self) -> bool {
         general::measuring(&self.general)
     }
@@ -204,14 +208,12 @@ impl SettingsState {
         permissions::reconnected(&mut self.permissions);
         skills::reconnected(&mut self.skills);
         agents::reconnected(&mut self.agents);
-        pairs::reconnected(&mut self.pairs);
     }
 
     fn apply(&mut self, id: PortCommandId, result: &Result<PortOutcome, String>) {
         general::apply(&mut self.general, id, result);
         appearance::apply(&mut self.appearance, id, result);
         engines::apply(&mut self.engines, id, result);
-        pairs::apply(&mut self.pairs, id, result);
         agents::apply(&mut self.agents, id, result);
         skills::apply(&mut self.skills, id, result);
         mcp::apply(&mut self.mcp, id, result);
@@ -231,7 +233,6 @@ impl SettingsState {
         general::event(&mut self.general, daemon_event);
         appearance::event(&mut self.appearance, daemon_event);
         engines::event(&mut self.engines, daemon_event);
-        pairs::event(&mut self.pairs, daemon_event);
         agents::event(&mut self.agents, daemon_event);
         skills::event(&mut self.skills, daemon_event);
         mcp::event(&mut self.mcp, daemon_event);
@@ -277,15 +278,27 @@ pub fn show(ui: &mut Ui, state: &mut SettingsState, port: &mut dyn AgentPort, cx
         pos2(full.left() + theme.sizes.settings_nav, full.bottom()),
     );
     let page_rect = Rect::from_min_max(pos2(nav_rect.right() + gap(&theme), full.top()), full.max);
-    Block::new(&theme)
-        .salt("settings_nav_block")
-        .show(ui, nav_rect, |ui| {
-            search::show_nav(ui, &theme, state, cx);
-        });
+    let team = state.page == Page::Agents;
+    let page_rect = if team && agents::covers(&state.agents, &theme, page_rect.width()) {
+        full
+    } else {
+        Block::new(&theme)
+            .salt("settings_nav_block")
+            .show(ui, nav_rect, |ui| {
+                search::show_nav(ui, &theme, state, cx);
+            });
+        page_rect
+    };
     Block::new(&theme)
         .pad(0.0)
         .salt("settings_page_block")
         .show(ui, page_rect, |ui| {
+            if team {
+                // The page fills its rect and scrolls its own two columns.
+                state.outline.sections.clear();
+                agents::show(ui, &mut state.agents, port, cx);
+                return;
+            }
             kit::soft_fade(ui, &theme);
             let roomy = page_rect.width()
                 >= page_width(&theme, f32::INFINITY)
@@ -344,7 +357,6 @@ fn show_page(
         Page::General => general::show(ui, &mut state.general, port, cx),
         Page::Appearance => appearance::show(ui, &mut state.appearance, port, cx),
         Page::Engines => engines::show(ui, &mut state.engines, port, cx),
-        Page::Pairs => pairs::show(ui, &mut state.pairs, port, cx),
         Page::Agents => agents::show(ui, &mut state.agents, port, cx),
         Page::Skills => skills::show(ui, &mut state.skills, port, cx),
         Page::Mcp => mcp::show(ui, &mut state.mcp, port, cx),

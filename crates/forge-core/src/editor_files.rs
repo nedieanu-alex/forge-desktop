@@ -34,10 +34,10 @@ pub struct FileChange {
 pub const TRASH_UNAVAILABLE: &str = "no Recycle Bin or Trash is available for";
 
 pub const fn trash_name() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "Trash"
-    } else {
+    if cfg!(windows) {
         "Recycle Bin"
+    } else {
+        "Trash"
     }
 }
 

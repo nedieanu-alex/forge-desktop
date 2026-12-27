@@ -241,7 +241,7 @@ async fn ready(shared: &Shared) -> Result<(), SurfaceError> {
     if !shared.pc.supported {
         return Err(no(
             SurfaceErrorCode::Unavailable,
-            "PC control works on Windows only",
+            "PC control works on Windows, macOS and Linux only",
             "do the work another way",
         ));
     }
@@ -807,7 +807,15 @@ fn app_id(seen: &PcSeen) -> PcAppId {
         pid: seen.pid,
         started: seen.started,
         exe: seen.exe.clone(),
+        judged: seen.judged.clone(),
     }
+}
+
+/// A file name may hold a line break, which would write lines of its own on the card.
+fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 fn never_offered(what: &str) -> SurfaceError {
@@ -869,8 +877,17 @@ pub(crate) async fn card_notes(
     );
     let exe = found.id.exe.display().to_string();
     let (folder, file) = exe.rsplit_once(['\\', '/']).unwrap_or(("", &exe));
-    notes.extend(card_lines("program", file));
-    notes.extend(card_lines("in", folder));
+    notes.extend(card_lines("program", &used_app(file)));
+    notes.extend(card_lines("in", &one_line(folder)));
+    if let Some(folder) = &found.loose {
+        notes.extend(card_lines(
+            "careful",
+            &format!(
+                "you can write to {}, so another program could sit there under this name",
+                one_line(&folder.display().to_string())
+            ),
+        ));
+    }
     notes.push("every window of this program, new ones too".into());
     notes.push(
         "it can read what the app shows, press its buttons, type in its fields and replace text"
@@ -885,6 +902,8 @@ pub(crate) async fn card_notes(
         pid: found.id.pid,
         started: found.id.started,
         exe: found.id.exe,
+        judged: found.id.judged,
+        loose: found.loose.is_some(),
         turn,
     });
     Ok(notes)

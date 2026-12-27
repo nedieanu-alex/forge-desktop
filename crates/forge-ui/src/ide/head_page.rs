@@ -103,14 +103,14 @@ impl HeadPage {
     }
 }
 
-fn tab_label(row: &HeadRow) -> String {
-    format!("{} · {}", head_display_name(row), row.role.as_str())
+fn tab_label(head: &HeadUi) -> String {
+    format!("{} · {}", head_display_name(&head.row), head.role_word())
 }
 
 fn head_tab(id: HeadId, head: &HeadUi) -> VirtualTab {
     VirtualTab {
         id: VirtualId::Head(id),
-        label: tab_label(&head.row),
+        label: tab_label(head),
         dot: Some(crate::team_panel::head_dot(head)),
         icon: None,
     }

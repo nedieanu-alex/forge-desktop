@@ -226,6 +226,33 @@ pub struct RoleRow {
     pub rev: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pack: Option<String>,
+    /// `None`: every skill that is on in the project. A list: only those.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<String>>,
+    /// Listed skills this agent cannot use in the project that was asked about.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<SkillGap>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillGapWhy {
+    Off,
+    PackOff,
+    Gone,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillGap {
+    /// As the role file has it: it may not be a possible skill name.
+    pub name: String,
+    pub why: SkillGapWhy,
+    /// The pack to turn on, when `why` is `PackOff`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack: Option<String>,
+    /// With `PackOff`: the skill is also switched off, so both have to be turned on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub also_off: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

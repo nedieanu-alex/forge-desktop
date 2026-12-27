@@ -44,7 +44,8 @@ pub const NOTE: &str = "\
 - SEO: seo.sites, then seo.audit.run. Automations: workflow.draft or workflow.save, workflow.enable, then workflow.start. See how they went with seo.site and workflow.runs.
 - When the person wants it you may also do what is otherwise only theirs: workflow.enable, seo.site.add, seo.site.link, planner.card.done, and session.answer for a question of a chat you started.
 - Your notes are README.md in your own folder; each new day starts a new chat with them. Keep the person's lasting wishes and unfinished work there and nowhere else, short, never a password or key.
-- To show something: panel.show or settings.open. The window itself acts on \"show me\", \"minimize\" and \"full screen\".
+- A web page opens in Forge's own browser: browser_navigate, then forge_do(\"browser.show\", {}) so the person sees it. Never start Chrome or another browser on this PC for it, unless the person names that browser.
+- To show something else: panel.show or settings.open. The window itself acts on \"show me\", \"minimize\" and \"full screen\".
 - To take a new name the person gives you: settings.set {key: \"assistant.name\", text}.
 - One Windows program, if the person turned that on: pc.apps, pc.use (asks), pc.read, pc.act.
 - When the person wants the result, say in one sentence what you started, forge_wait for session.turn.ended, and answer with what came out. Otherwise say what you started and end your turn: Forge tells you with the person's next message when it ends.

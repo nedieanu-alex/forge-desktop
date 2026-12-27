@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::brain;
 use super::catalogue::{ReadFormat, catalogue, cut, input_project, snake, unexpected_reply};
 use super::editor::{self, EDITOR_FILE_DELETE};
 use super::engines::{self, ENGINE_AGENT_ADD, ENGINE_AGENT_REMOVE};
@@ -258,6 +259,7 @@ pub fn exposure(call: &ApprovalCall) -> Exposure {
 pub const RULE_DAYS_MAX: u16 = 365;
 const DAY_MS: UnixMs = 86_400_000;
 const NEVER_RULED: &[&str] = &[
+    brain::BRAIN_KEEP,
     SETTINGS_SET,
     GRANT_SET,
     GRANT_LEADS_SET,
@@ -309,7 +311,8 @@ pub const ASK_ALWAYS: &[&str] = &[
     PLANNER_CARD_BRIEF,
 ];
 
-/// Library writes that ask only for the app-wide folder (`at: "yours"`).
+/// Library writes that ask only for the app-wide folder (`at: "yours"`, which is also where
+/// `role.save` writes when `at` is left out).
 pub const ASKS_FOR_YOURS: &[&str] = &[
     SKILL_SAVE,
     SKILL_REMOVE,
@@ -342,9 +345,17 @@ pub fn asks_always(id: &str) -> bool {
 
 pub fn asks_for(id: &str, input: &Value) -> bool {
     asks_always(id)
-        || (ASKS_FOR_YOURS.contains(&id)
-            && input.get("at").and_then(Value::as_str) == Some("yours"))
+        || (ASKS_FOR_YOURS.contains(&id) && writes_yours(id, input))
         || (id == SETTINGS_SET && super::settings::stores_commands(input))
+}
+
+fn writes_yours(id: &str, input: &Value) -> bool {
+    let at = input.get("at").and_then(Value::as_str);
+    if id == ROLE_SAVE {
+        at != Some("project")
+    } else {
+        at == Some("yours")
+    }
 }
 
 pub fn sets_forge_up(id: &str) -> bool {
@@ -556,6 +567,11 @@ pub fn has_intent(id: &str) -> bool {
             | ROLE_RESTORE
             | PLANNER_CARD_BRIEF
             | SEO_DEEP_RUN
+            | brain::BRAIN_KEEP
+            | brain::BRAIN_REFUSE
+            | brain::BRAIN_SWITCH
+            | brain::BRAIN_DELETE
+            | brain::BRAIN_LEARNING
     )
 }
 
@@ -620,6 +636,11 @@ fn deep_intent(input: &Value) -> Intent {
 pub fn intent(spec: &ActionSpec, input: &Value, ctx: &BindCtx) -> Intent {
     match spec.id {
         SEO_DEEP_RUN => deep_intent(input),
+        brain::BRAIN_KEEP
+        | brain::BRAIN_REFUSE
+        | brain::BRAIN_SWITCH
+        | brain::BRAIN_DELETE
+        | brain::BRAIN_LEARNING => brain::intent(spec.id, input),
         REPO_DISCARD => repo::discard_intent(input, ctx),
         REPO_FETCH | REPO_PULL | REPO_PUSH => repo::remote_intent(spec.id),
         EDITOR_FILE_DELETE => editor::delete_intent(input),
@@ -768,7 +789,7 @@ pub fn full_covers(action: &str) -> bool {
     if super::engine_permission::is_engine_action(action) {
         return !super::engine_permission::is_own_tool(action);
     }
-    if stands_for_many(action) {
+    if stands_for_many(action) || action == brain::BRAIN_KEEP {
         return false;
     }
     if is_dynamic_id(action) {

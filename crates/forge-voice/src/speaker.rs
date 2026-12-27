@@ -70,7 +70,13 @@ fn open(tmp: PathBuf, wake: Wake, muted: bool) -> Box<dyn Speaker> {
     Box::new(Remote::start(engine, wake, Limits::default()))
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+fn open(tmp: PathBuf, wake: Wake, muted: bool) -> Box<dyn Speaker> {
+    let engine = move || crate::linux::LinuxEngine::open(&tmp, muted);
+    Box::new(Remote::start(engine, wake, Limits::default()))
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn open(_tmp: PathBuf, wake: Wake, _muted: bool) -> Box<dyn Speaker> {
     let engine = || Err::<crate::worker::NoEngine, _>(crate::worker::VoiceFault::OtherSystem);
     Box::new(Remote::start(engine, wake, Limits::default()))

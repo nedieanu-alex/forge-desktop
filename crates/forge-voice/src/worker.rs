@@ -13,12 +13,16 @@ use crate::voices::{SystemVoice, pick};
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) enum VoiceFault {
     #[cfg_attr(
-        not(target_os = "macos"),
+        not(any(target_os = "macos", target_os = "linux")),
         error("No voice is installed. Add one in Windows Settings, Time & language, Speech.")
     )]
     #[cfg_attr(
         target_os = "macos",
         error("No voice is installed. Add one in System Settings, Accessibility, Spoken Content.")
+    )]
+    #[cfg_attr(
+        target_os = "linux",
+        error("No voice is installed. Install the espeak-ng package, then try again.")
     )]
     NoVoice,
     #[error(
@@ -37,7 +41,7 @@ pub(crate) enum VoiceFault {
     Gone,
     #[error("The voice failed: {0}")]
     Engine(String),
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     #[error("no built-in voice on this system")]
     OtherSystem,
 }
@@ -69,10 +73,10 @@ pub(crate) trait Engine {
     fn silence(&mut self);
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub(crate) enum NoEngine {}
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 impl Engine for NoEngine {
     type Sound = ();
     fn voices(&self) -> Vec<VoiceInfo> {

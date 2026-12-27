@@ -36,6 +36,7 @@ pub const PANEL_ITEMS: &[&str] = &[
     "planner",
     "artifacts",
     "evidence",
+    "brain",
     "usage",
     "settings",
 ];
@@ -48,6 +49,7 @@ pub const PANEL_CHOICES: &[&str] = &[
     "planner",
     "artifacts",
     "evidence",
+    "brain",
     "seo",
     "automations",
     "usage",
@@ -407,10 +409,13 @@ fn bind_settings(input: &Value, _ctx: &BindCtx) -> Result<Request, SurfaceError>
     })
 }
 
-fn bind_browser(input: &Value, _ctx: &BindCtx) -> Result<Request, SurfaceError> {
+fn bind_browser(input: &Value, ctx: &BindCtx) -> Result<Request, SurfaceError> {
     let show = input.get("show").and_then(Value::as_bool).unwrap_or(true);
     Ok(Request::View {
-        call: ViewCall::Browser { show },
+        call: ViewCall::Browser {
+            show,
+            session: ctx.caller,
+        },
     })
 }
 

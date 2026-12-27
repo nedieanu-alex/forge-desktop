@@ -3,7 +3,7 @@ use forge_core::agent::TurnId;
 use forge_core::ipc_activity::{ActivityEnd, ProjectActivity};
 use forge_core::{Project, ProjectId, SessionId};
 
-use super::{Env, ONE, Scene, Size, Step, THREE, Themes};
+use super::{Env, MAIN, ONE, Scene, Size, Step, THREE, Themes};
 use super::{assistant, data, talk};
 use crate::Shell;
 use crate::agent::queue::QueuedMessage;
@@ -14,6 +14,106 @@ use crate::settings::Page;
 use crate::shell::{CloseReport, RunningWork, UnsavedFile};
 
 const CTRL: Modifiers = Modifiers::COMMAND;
+
+const BRAIN_SIZES: &[Size] = &[MAIN, (960, 600)];
+const BRAIN_NARROW: &[Size] = &[(960, 600)];
+
+const BRAIN_EDIT: &[Step] = &[SETTLE, Step::Click("brain.lesson:2"), Step::Frames(6)];
+const BRAIN_ADD: &[Step] = &[
+    SETTLE,
+    Step::Click("brain.add"),
+    Step::Frames(4),
+    Step::Text("Stop the dev server before the end to end tests."),
+    Step::Frames(4),
+];
+const BRAIN_MORE: &[Step] = &[SETTLE, Step::Click("brain.more"), Step::Frames(6)];
+const BRAIN_FORGET: &[Step] = &[
+    SETTLE,
+    Step::Click("brain.more"),
+    Step::Frames(6),
+    Step::Click("brain.forget"),
+    Step::Frames(10),
+];
+const BRAIN_TAB: &[Step] = &[
+    SETTLE,
+    Step::Click("brain.lesson:2"),
+    Step::Frames(6),
+    Step::Key(Key::Tab, Modifiers::SHIFT),
+    Step::Frames(4),
+];
+const BRAIN_DELETE_LINE: &[Step] = &[
+    SETTLE,
+    Step::Click("brain.lesson:2"),
+    Step::Frames(6),
+    Step::Click("brain.lesson.delete:2"),
+    Step::Frames(10),
+];
+const BRAIN_DISCARD: &[Step] = &[
+    SETTLE,
+    Step::Click("brain.lesson:2"),
+    Step::Frames(4),
+    Step::Text(" Ask first."),
+    Step::Frames(4),
+    Step::Click("brain.lesson:1"),
+    Step::Frames(10),
+];
+const BRAIN_CHAT_OPEN: &[Step] = &[SETTLE, Step::Click("transcript.lessons:1"), Step::Frames(6)];
+
+const TEAM_SIZES: &[Size] = &[(1440, 900), MAIN];
+const NARROW_SIZES: &[Size] = &[(760, 700), (960, 600)];
+
+const TEAM: &[Step] = &[SETTLE, Step::Frames(10)];
+const TEAM_LEAD: &[Step] = &[SETTLE, Step::Click("pairs.lead"), Step::Frames(10)];
+const TEAM_ADD: &[Step] = &[
+    SETTLE,
+    Step::Click("pairs.add"),
+    Step::Frames(6),
+    Step::Hover("agents.add.screen-builder"),
+    Step::Frames(6),
+];
+const TEAM_NEW: &[Step] = &[SETTLE, Step::Click("pairs.new"), Step::Frames(10)];
+const TEAM_NEW_AGENT: &[Step] = &[
+    SETTLE,
+    Step::Click("pairs.add"),
+    Step::Frames(6),
+    Step::Click("agents.new"),
+    Step::Frames(10),
+];
+const TEAM_ALL: &[Step] = &[SETTLE, Step::Click("agents.all"), Step::Frames(10)];
+const TEAM_BUILT_IN: &[Step] = &[
+    SETTLE,
+    Step::Click("pairs.agent.architect"),
+    Step::Frames(10),
+];
+const TEAM_BUILT_IN_PAIR: &[Step] = &[
+    SETTLE,
+    Step::Click("pairs.pick"),
+    Step::Frames(6),
+    Step::Click("pairs.pick.opus-codex"),
+    Step::Frames(10),
+];
+const TEAM_SKILLS: &[Step] = &[
+    SETTLE,
+    Step::Click("agents.skills.choose"),
+    Step::Frames(10),
+];
+const TEAM_PICK: &[Step] = &[SETTLE, Step::Click("pairs.pick"), Step::Frames(10)];
+const TEAM_MENU: &[Step] = &[SETTLE, Step::Click("pairs.menu"), Step::Frames(10)];
+const TEAM_MORE: &[Step] = &[SETTLE, Step::Click("agents.menu"), Step::Frames(10)];
+const TEAM_DISCARD: &[Step] = &[
+    SETTLE,
+    Step::Click("agents.purpose"),
+    Step::Frames(4),
+    Step::Text(" Twice."),
+    Step::Frames(4),
+    Step::Click("pairs.agent.strict-checker"),
+    Step::Frames(10),
+];
+const TEAM_OPEN: &[Step] = &[
+    SETTLE,
+    Step::Click("pairs.agent.careful-worker"),
+    Step::Frames(10),
+];
 
 const fn scene(
     name: &'static str,
@@ -402,6 +502,61 @@ fn evidence(shell: &mut Shell, _: &Env, _: usize) {
     shell.open_sample_evidence();
 }
 
+fn brain_shows(shell: &mut Shell, page: forge_core::ipc_brain::BrainPage) {
+    let project = Some((data::brain::PROJECT, "acmeweb-v2".to_owned()));
+    shell.open_sample_brain(project, page);
+}
+
+fn brain(shell: &mut Shell, _: &Env, _: usize) {
+    brain_shows(shell, data::brain::project_page());
+}
+
+fn brain_forge(shell: &mut Shell, _: &Env, _: usize) {
+    brain_shows(shell, data::brain::forge_page());
+}
+
+fn brain_off(shell: &mut Shell, _: &Env, _: usize) {
+    let mut page = data::brain::project_page();
+    page.learning = false;
+    brain_shows(shell, page);
+}
+
+fn brain_long(shell: &mut Shell, _: &Env, _: usize) {
+    brain_shows(shell, data::brain::long_page());
+}
+
+fn brain_empty(shell: &mut Shell, _: &Env, _: usize) {
+    brain_shows(shell, data::brain::empty_page());
+}
+
+fn brain_no_project(shell: &mut Shell, _: &Env, _: usize) {
+    shell.open_sample_brain(None, data::brain::forge_page());
+}
+
+/// The page before its first answer (`arg` 0), and after a refused one (`arg` 1).
+fn brain_waits(shell: &mut Shell, env: &Env, arg: usize) {
+    let port = env.fake_port();
+    let log = port.log();
+    if arg == 0 {
+        log.hold_replies(crate::agent::port::PortOperation::Brain);
+    } else {
+        log.push_brain_reply(Err("the daemon did not answer in time".to_owned()));
+    }
+    shell.set_port(Box::new(port));
+    shell.open_brain();
+}
+
+fn brain_chat(shell: &mut Shell, _: &Env, _: usize) {
+    agentic(shell);
+    data::brain::chat(shell.agent_state_mut());
+    let answered = data::brain::chat_answered();
+    let model = &mut shell
+        .agent_state_mut()
+        .ui_for(forge_core::SessionId(1))
+        .model;
+    model.refresh_lessons(&[answered[0].lesson.id, answered[1].lesson.id], &answered);
+}
+
 fn kit_sheet(shell: &mut Shell, _: &Env, _: usize) {
     shell.open_kit_sheet();
 }
@@ -412,6 +567,42 @@ fn settings(shell: &mut Shell, env: &Env, index: usize) {
         env.fake_port(),
     )));
     shell.open_settings(Page::ALL[index]);
+}
+
+fn team(shell: &mut Shell, env: &Env, _: usize) {
+    shell.set_port(Box::new(super::seed::team_port(&env.work, env.fake_port())));
+    shell.open_settings(Page::Agents);
+}
+
+fn team_empty(shell: &mut Shell, env: &Env, _: usize) {
+    let none = forge_core::surface::ReadOutcome {
+        text: String::new(),
+        data: serde_json::json!({"pairs": []}),
+        rev: 1,
+        more: None,
+    };
+    let port = super::seed::team_port(&env.work, env.fake_port()).with_read("pairs", none);
+    shell.set_port(Box::new(port));
+    shell.open_settings(Page::Agents);
+}
+
+fn team_error(shell: &mut Shell, env: &Env, _: usize) {
+    let port = super::seed::team_port(&env.work, env.fake_port()).with_read_failure(
+        "pairs",
+        "The saved pairs could not be read. Check that the Forge data folder is there.",
+    );
+    shell.set_port(Box::new(port));
+    shell.open_settings(Page::Agents);
+}
+
+fn team_no_project(shell: &mut Shell, env: &Env, index: usize) {
+    shell.agent_state_mut().project = None;
+    team(shell, env, index);
+}
+
+fn skills_missing(shell: &mut Shell, _: &Env, _: usize) {
+    agentic(shell);
+    data::skills_chat(shell.agent_state_mut());
 }
 
 fn settings_search(shell: &mut Shell, env: &Env, _: usize) {
@@ -1204,6 +1395,35 @@ pub const SCENES: &[Scene] = &[
         &[],
     ),
     scene("evidence", THREE, Themes::Both, evidence, &[]),
+    scene("brain", BRAIN_SIZES, Themes::Both, brain, &[]),
+    scene("brain_forge", ONE, Themes::Both, brain_forge, &[]),
+    scene("brain_off", ONE, Themes::Dark, brain_off, &[]),
+    scene("brain_long", BRAIN_NARROW, Themes::Dark, brain_long, &[]),
+    scene("brain_empty", ONE, Themes::Both, brain_empty, &[]),
+    scene("brain_no_project", ONE, Themes::Dark, brain_no_project, &[]),
+    real(arg(
+        scene("brain_loading", ONE, Themes::Dark, brain_waits, &[]),
+        0,
+    )),
+    real(arg(
+        scene("brain_error", ONE, Themes::Dark, brain_waits, &[]),
+        1,
+    )),
+    scene("brain_edit", ONE, Themes::Both, brain, BRAIN_EDIT),
+    scene("brain_delete", ONE, Themes::Dark, brain, BRAIN_DELETE_LINE),
+    scene("brain_discard", ONE, Themes::Dark, brain, BRAIN_DISCARD),
+    scene("brain_new", BRAIN_NARROW, Themes::Dark, brain, BRAIN_ADD),
+    scene("brain_forget", ONE, Themes::Both, brain, BRAIN_FORGET),
+    scene("brain_more", ONE, Themes::Dark, brain, BRAIN_MORE),
+    scene("brain_focus", ONE, Themes::Both, brain, BRAIN_TAB),
+    scene("brain_chat", BRAIN_SIZES, Themes::Both, brain_chat, &[]),
+    scene(
+        "brain_chat_open",
+        ONE,
+        Themes::Dark,
+        brain_chat,
+        BRAIN_CHAT_OPEN,
+    ),
     settings_page!("settings-general", 0),
     settings_page!("settings-appearance", 1),
     arg(
@@ -1221,11 +1441,142 @@ pub const SCENES: &[Scene] = &[
         settings_search,
         &[],
     )),
-    settings_page!("settings-pairs", 3),
-    settings_page!("settings-agents", 4),
+    real(scene(
+        "settings-agents",
+        TEAM_SIZES,
+        Themes::Both,
+        team,
+        TEAM,
+    )),
+    real(scene(
+        "settings-agents-lead",
+        TEAM_SIZES,
+        Themes::Dark,
+        team,
+        TEAM_LEAD,
+    )),
+    real(scene(
+        "settings-agents-add",
+        TEAM_SIZES,
+        Themes::Dark,
+        team,
+        TEAM_ADD,
+    )),
+    real(scene(
+        "settings-agents-new",
+        TEAM_SIZES,
+        Themes::Dark,
+        team,
+        TEAM_NEW,
+    )),
+    real(scene(
+        "settings-agents-new-agent",
+        TEAM_SIZES,
+        Themes::Dark,
+        team,
+        TEAM_NEW_AGENT,
+    )),
+    real(scene(
+        "settings-agents-all",
+        TEAM_SIZES,
+        Themes::Dark,
+        team,
+        TEAM_ALL,
+    )),
+    real(scene(
+        "settings-agents-built-in",
+        TEAM_SIZES,
+        Themes::Dark,
+        team,
+        TEAM_BUILT_IN,
+    )),
+    real(scene(
+        "settings-agents-built-in-pair",
+        TEAM_SIZES,
+        Themes::Dark,
+        team,
+        TEAM_BUILT_IN_PAIR,
+    )),
+    real(scene(
+        "settings-agents-skills",
+        TEAM_SIZES,
+        Themes::Both,
+        team,
+        TEAM_SKILLS,
+    )),
+    real(scene(
+        "settings-agents-pairs",
+        TEAM_SIZES,
+        Themes::Dark,
+        team,
+        TEAM_PICK,
+    )),
+    real(scene(
+        "settings-agents-menu",
+        TEAM_SIZES,
+        Themes::Dark,
+        team,
+        TEAM_MENU,
+    )),
+    real(scene(
+        "settings-agents-more",
+        TEAM_SIZES,
+        Themes::Dark,
+        team,
+        TEAM_MORE,
+    )),
+    real(scene(
+        "settings-agents-discard",
+        TEAM_SIZES,
+        Themes::Dark,
+        team,
+        TEAM_DISCARD,
+    )),
+    real(scene(
+        "settings-agents-narrow",
+        NARROW_SIZES,
+        Themes::Dark,
+        team,
+        TEAM,
+    )),
+    real(scene(
+        "settings-agents-cover",
+        NARROW_SIZES,
+        Themes::Dark,
+        team,
+        TEAM_OPEN,
+    )),
+    real(scene(
+        "settings-agents-empty",
+        ONE,
+        Themes::Dark,
+        team_empty,
+        TEAM,
+    )),
+    real(scene(
+        "settings-agents-error",
+        ONE,
+        Themes::Dark,
+        team_error,
+        TEAM,
+    )),
+    real(scene(
+        "settings-agents-no-project",
+        ONE,
+        Themes::Dark,
+        team_no_project,
+        TEAM,
+    )),
+    scene(
+        "transcript-skills-missing",
+        ONE,
+        Themes::Dark,
+        skills_missing,
+        &[],
+    ),
     real(arg(
         scene("settings-skills", GOAL_SIZES, Themes::Both, settings, &[]),
-        5,
+        4,
     )),
     real(arg(
         scene(
@@ -1235,7 +1586,7 @@ pub const SCENES: &[Scene] = &[
             settings,
             SEE_PACK,
         ),
-        5,
+        4,
     )),
     real(arg(
         scene(
@@ -1245,7 +1596,7 @@ pub const SCENES: &[Scene] = &[
             settings,
             SEE_PACK_END,
         ),
-        5,
+        4,
     )),
     real(arg(
         scene(
@@ -1255,9 +1606,9 @@ pub const SCENES: &[Scene] = &[
             settings,
             IMPORT_SKILLS,
         ),
-        5,
+        4,
     )),
-    settings_page!("settings-mcp", 6),
+    settings_page!("settings-mcp", 5),
     real(arg(
         scene(
             "settings-mcp-wide",
@@ -1266,18 +1617,18 @@ pub const SCENES: &[Scene] = &[
             settings,
             &[],
         ),
-        6,
+        5,
     )),
-    settings_page!("settings-plugins", 7),
-    settings_page!("settings-permissions", 8),
-    settings_page!("settings-code-index", 9),
-    settings_page!("settings-agent-tools", 10),
-    settings_page!("settings-vault", 11),
-    settings_page!("settings-plan-usage", 12),
-    settings_page!("settings-install-map", 13),
-    settings_page!("settings-automations", 14),
-    settings_page!("settings-remote", 15),
-    settings_page!("settings-updates", 16),
+    settings_page!("settings-plugins", 6),
+    settings_page!("settings-permissions", 7),
+    settings_page!("settings-code-index", 8),
+    settings_page!("settings-agent-tools", 9),
+    settings_page!("settings-vault", 10),
+    settings_page!("settings-plan-usage", 11),
+    settings_page!("settings-install-map", 12),
+    settings_page!("settings-automations", 13),
+    settings_page!("settings-remote", 14),
+    settings_page!("settings-updates", 15),
     real(scene("palette", ONE, Themes::Dark, ide, PALETTE)),
     scene("project-menu", ONE, Themes::Both, agent, CLICK_PROJECT),
     scene(

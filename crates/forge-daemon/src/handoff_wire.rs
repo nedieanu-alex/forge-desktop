@@ -404,6 +404,8 @@ struct Notes {
     brief: Option<String>,
     task: Option<String>,
     turns: Vec<TranscriptTurn>,
+    /// The agent that asked, whose words the brief is.
+    asked_by: Option<SessionId>,
 }
 
 fn write_notes(
@@ -435,6 +437,10 @@ fn write_notes(
         None => None,
     };
     store.set_seed(notes.to, &seed, false, None, at_ms)?;
+    crate::brain_wire::carry(store, notes.from, notes.to)?;
+    if let Some(by) = notes.asked_by.filter(|_| notes.brief.is_some()) {
+        crate::brain_wire::carry(store, by, notes.to)?;
+    }
     Ok(copied)
 }
 
@@ -656,6 +662,7 @@ pub(crate) async fn handoff(shared: &Shared, spec: HandoffSpec) -> Result<Reply,
         brief: spec.brief.clone(),
         task: task.clone(),
         turns,
+        asked_by: actor,
     };
     let at_ms = now_ms();
     let (copied, own_task) = blocking(&shared.store, move |s| {
@@ -760,6 +767,7 @@ pub(crate) async fn fork(
         brief: brief.clone(),
         task: None,
         turns,
+        asked_by: actor,
     };
     let at_ms = now_ms();
     let copied = blocking(&shared.store, move |s| write_notes(s, notes, false, at_ms))

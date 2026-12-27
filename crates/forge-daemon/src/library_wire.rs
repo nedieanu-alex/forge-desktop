@@ -3,10 +3,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use forge_core::agent::AgentMode;
-use forge_core::hydra::{Access, ROLES, RoleDef, RoleId, cap_role_prompt};
+use forge_core::hydra::{
+    Access, HeadRecord, ROLES, RoleDef, RoleId, builtin_role, cap_role_prompt,
+};
 use forge_core::ipc::{IpcError, IpcErrorCode, Reply};
 use forge_core::ipc_m8::{
-    CallRefusal, LibraryCall, LibraryReply, RoleDoc, SkillDoc, SkillName, Where,
+    CallRefusal, EVERY_SKILL, LibraryCall, LibraryReply, ROLE_SKILLS_MAX, RoleDoc,
+    SKILLS_MISSING_KIND, SkillDoc, SkillName, SkillsMissingEvent, Where,
 };
 use forge_core::settings::{PACKS_ON, SKILLS_OFF};
 use forge_core::surface::grants::LEAD_ROLE;
@@ -16,15 +19,17 @@ use forge_core::surface::library::{
 };
 use forge_core::surface::primer::primer_with_skills;
 use forge_core::surface::settings::HUB_CHANGED;
-use forge_core::views_m8::{PackItem, PackRow, PackView, RoleRow, RoleView, SkillRow, SkillView};
+use forge_core::views_m8::{
+    PackItem, PackRow, PackView, RoleRow, RoleView, SkillGap, SkillGapWhy, SkillRow, SkillView,
+};
 use forge_core::{NewEvent, ProjectId, SessionId, Topic, now_ms};
 use forge_packs::Pack;
 use forge_paths::project::ProjectDirs;
 use forge_paths::{DataDir, PathsError};
-use forge_store::{SettingRow, Store};
+use forge_store::{SettingRow, Store, StoreError};
 use serde_json::json;
 
-use crate::hub::blocking;
+use crate::hub::{EventHub, blocking};
 use crate::server::{Shared, store_error};
 
 mod import;
@@ -221,6 +226,15 @@ fn parse(raw: &str) -> Doc {
                 body: rest[offset..].to_owned(),
             };
         }
+        if let Some(item) = trimmed.trim_start().strip_prefix("- ")
+            && let Some((_, value)) = fields.last_mut().filter(|(key, _)| key == "skills")
+        {
+            if !value.is_empty() {
+                value.push_str(", ");
+            }
+            value.push_str(item.trim());
+            continue;
+        }
         if let Some((key, value)) = trimmed.split_once(':') {
             fields.push((key.trim().to_owned(), value.trim().to_owned()));
         }
@@ -415,8 +429,104 @@ fn role_row(
         mode,
         rev: rev_of(raw),
         pack: pack.map(str::to_owned),
+        skills: doc
+            .get("skills")
+            .map(skill_list)
+            .filter(|list| !is_every_skill(list)),
+        missing: Vec::new(),
     };
     Some((row, doc.body))
+}
+
+/// `a, b`, `[a, 'b']` or what `parse` joined from `- a` lines. A name no skill can have is
+/// kept, so a save writes it back and it shows as missing.
+fn skill_list(line: &str) -> Vec<String> {
+    let line = line.trim();
+    let line = line
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(line);
+    line.split(',')
+        .map(|name| name.trim().trim_matches(['"', '\'']).trim())
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            if SkillName::try_from(name).is_err() {
+                tracing::warn!(name, "a role file lists a name no skill can have");
+            }
+            name.to_owned()
+        })
+        .collect()
+}
+
+fn is_every_skill(list: &[String]) -> bool {
+    matches!(list, [one] if one == EVERY_SKILL)
+}
+
+/// The list a save writes. `None` asked keeps what the saved file has.
+fn saved_skills(asked: Option<&[String]>, saved: Option<&str>) -> Option<Vec<String>> {
+    match asked {
+        Some(list) if is_every_skill(list) => None,
+        Some(list) => Some(list.iter().map(|name| one_line(name)).collect()),
+        None => saved.and_then(|raw| parse(raw).get("skills").map(skill_list)),
+    }
+}
+
+/// The packs that are on, then the others: a pack's agent works where its pack is off, and
+/// an agent of a pack that is on wins a shared name.
+pub(crate) fn any_pack(on: &[&'static Pack]) -> Vec<&'static Pack> {
+    let mut all = on.to_vec();
+    all.extend(
+        forge_packs::packs()
+            .iter()
+            .filter(|pack| !on.iter().any(|known| known.id == pack.id)),
+    );
+    all
+}
+
+fn known_skills(folders: &[&Path]) -> BTreeSet<String> {
+    folders
+        .iter()
+        .flat_map(|dir| ids_in(dir, valid_skill))
+        .collect()
+}
+
+fn pack_has_skill(pack: &Pack, name: &str) -> bool {
+    pack.skills.iter().any(|file| file.name == name)
+}
+
+/// Why each listed skill is not usable here. `own` holds the names of your skills and the
+/// project's.
+fn skill_gaps(listed: &[String], own: &BTreeSet<String>, chosen: &Chosen) -> Vec<SkillGap> {
+    listed
+        .iter()
+        .filter_map(|name| {
+            let wanted = name.as_str();
+            let off = chosen.off.contains(wanted);
+            let has = |pack: &&Pack| pack_has_skill(pack, wanted);
+            let (why, pack) = if own.contains(wanted) || chosen.packs.iter().any(has) {
+                (off.then_some(SkillGapWhy::Off)?, None)
+            } else {
+                match forge_packs::packs().iter().find(has) {
+                    Some(pack) => (SkillGapWhy::PackOff, Some(pack.id.to_owned())),
+                    None => (SkillGapWhy::Gone, None),
+                }
+            };
+            Some(SkillGap {
+                name: name.clone(),
+                also_off: off && why == SkillGapWhy::PackOff,
+                why,
+                pack,
+            })
+        })
+        .collect()
+}
+
+fn mark_missing(rows: &mut [(RoleRow, String)], own: &BTreeSet<String>, chosen: &Chosen) {
+    for (row, _) in rows {
+        if let Some(listed) = &row.skills {
+            row.missing = skill_gaps(listed, own, chosen);
+        }
+    }
 }
 
 pub(crate) fn role_dirs(project_root: Option<&Path>, data: Option<&DataDir>) -> Vec<PathBuf> {
@@ -444,6 +554,7 @@ fn role_def((row, body): (RoleRow, String)) -> RoleDef {
         index: row.index,
         mcp: row.mcp,
         prompt: cap_role_prompt(&body),
+        skills: row.skills,
     }
 }
 
@@ -499,7 +610,7 @@ fn built_in_roles() -> Vec<(RoleRow, String)> {
             let row = RoleRow {
                 id: role.id,
                 name: role.label.to_owned(),
-                purpose: format!("Head role for {}", role.verb),
+                purpose: role.purpose.to_owned(),
                 at: None,
                 edit,
                 index: true,
@@ -511,6 +622,8 @@ fn built_in_roles() -> Vec<(RoleRow, String)> {
                 },
                 rev: 0,
                 pack: None,
+                skills: None,
+                missing: Vec::new(),
             };
             (row, role.instructions.to_owned())
         })
@@ -609,6 +722,13 @@ fn check_role(doc: &RoleDoc, name: &str, purpose: &str) -> Result<(), CallRefusa
     if doc.prompt.trim().is_empty() {
         return Err(invalid("prompt", "the role has no prompt"));
     }
+    if doc
+        .skills
+        .as_ref()
+        .is_some_and(|skills| skills.len() > ROLE_SKILLS_MAX)
+    {
+        return Err(invalid("skills", "an agent lists at most 64 skills"));
+    }
     if doc.prompt.len() > ROLE_PROMPT_MAX_BYTES {
         return Err(CallRefusal::TooLarge {
             what: "the role prompt".to_owned(),
@@ -624,6 +744,7 @@ fn write_file(
     id: &str,
     content: &str,
     rev: Option<u64>,
+    by_person: bool,
 ) -> Result<u64, CallRefusal> {
     let path = folder.file(id);
     let current = read_text(&path).map(|raw| rev_of(&raw));
@@ -632,6 +753,11 @@ fn write_file(
             return Err(CallRefusal::Stale { current: have });
         }
         (Some(_), None) => return Err(CallRefusal::Stale { current: 0 }),
+        (None, Some(_)) if by_person => {
+            return Err(CallRefusal::Exists {
+                what: format!("{} `{id}`", kind.word()),
+            });
+        }
         _ => {}
     }
     folder.prepare()?;
@@ -768,12 +894,53 @@ async fn skills(
         rows
     })
     .await?;
-    if actor.is_some() {
+    if let Some(session) = actor {
         rows.retain(|(row, _)| !row.off);
+        if let Some(listed) = listed_skills(shared, session).await? {
+            rows.retain(|(row, _)| is_listed(&listed, row.name.as_str()));
+        }
     }
     Ok(LibraryReply::Skills(
         rows.into_iter().map(|(row, _)| row).collect(),
     ))
+}
+
+/// The skill list of the agent this session runs as, if it has one.
+async fn listed_skills(
+    shared: &Shared,
+    session: SessionId,
+) -> Result<Option<Vec<String>>, IpcError> {
+    let data = shared.data.clone();
+    let agent = blocking(&shared.store, move |s| head_agent(s, Some(&data), session))
+        .await
+        .map_err(|err| store_error(&err))?;
+    Ok(agent.and_then(|(_, role)| role.skills))
+}
+
+fn is_listed(listed: &[String], name: &str) -> bool {
+    listed.iter().any(|wanted| wanted == name)
+}
+
+fn head_agent(
+    store: &dyn Store,
+    data: Option<&DataDir>,
+    session: SessionId,
+) -> Result<Option<(HeadRecord, RoleDef)>, StoreError> {
+    let Some(head) = store.head_by_session(session)? else {
+        return Ok(None);
+    };
+    if builtin_role(&head.role).is_some() {
+        return Ok(None);
+    }
+    let project = store.session_row(session)?.session.project;
+    let root = store
+        .projects()?
+        .into_iter()
+        .find(|row| row.id == project)
+        .map(|row| row.root);
+    let packs = any_pack(&packs_on(&store.settings_rows(project)?, project));
+    let role = find_role(&role_dirs(root.as_deref(), data), &packs, &head.role);
+    Ok(role.map(|role| (head, role)))
 }
 
 async fn skill(
@@ -784,6 +951,14 @@ async fn skill(
 ) -> Result<LibraryReply, IpcError> {
     if device_name(name.as_str()) {
         return Ok(refused(not_found(Kind::Skill, name.as_str())));
+    }
+    if let Some(session) = actor
+        && let Some(listed) = listed_skills(shared, session).await?
+        && !is_listed(&listed, name.as_str())
+    {
+        return Ok(refused(CallRefusal::NotFound {
+            what: format!("skill `{}` (it is not on this agent's list)", name.as_str()),
+        }));
     }
     let Chosen { off, packs } = chosen(shared, project).await?;
     let here = folder(shared, Where::Project(project), Kind::Skill).await?;
@@ -835,7 +1010,9 @@ async fn skill_save(
         &[("name", id.as_str()), ("description", description.as_str())],
         &doc.text,
     );
-    let saved = run(move || write_file(&target, Kind::Skill, &id, &content, rev)).await?;
+    let by_person = actor.is_none();
+    let saved =
+        run(move || write_file(&target, Kind::Skill, &id, &content, rev, by_person)).await?;
     let reply = match saved {
         Ok(rev) => LibraryReply::Saved {
             at,
@@ -849,20 +1026,30 @@ async fn skill_save(
 }
 
 async fn roles(shared: &Shared, project: ProjectId) -> Result<LibraryReply, IpcError> {
-    let packs = chosen(shared, project).await?.packs;
+    let chosen = chosen(shared, project).await?;
     let here = folder(shared, Where::Project(project), Kind::Role).await?;
     let yours = folder(shared, Where::Yours, Kind::Role).await?;
+    let skills = skill_folders(shared, project).await?;
     let rows = run(move || {
         let mut rows = built_in_roles();
         rows.extend(collect_roles(Where::Project(project), &here));
         rows.extend(collect_roles(Where::Yours, &yours));
-        add_pack_roles(&mut rows, &packs);
+        add_pack_roles(&mut rows, &chosen.packs);
+        let own = known_skills(&[&skills[0].live, &skills[1].live]);
+        mark_missing(&mut rows, &own, &chosen);
         rows
     })
     .await?;
     Ok(LibraryReply::Roles(
         rows.into_iter().map(|(row, _)| row).collect(),
     ))
+}
+
+async fn skill_folders(shared: &Shared, project: ProjectId) -> Result<[Folder; 2], IpcError> {
+    Ok([
+        folder(shared, Where::Project(project), Kind::Skill).await?,
+        folder(shared, Where::Yours, Kind::Skill).await?,
+    ])
 }
 
 pub(crate) async fn role_rows(
@@ -874,9 +1061,12 @@ pub(crate) async fn role_rows(
         None => None,
     };
     let yours = folder(shared, Where::Yours, Kind::Role).await?;
-    let packs = match project {
-        Some(project) => chosen(shared, project).await?.packs,
-        None => Vec::new(),
+    let here_skills = match project {
+        Some(project) => Some((
+            chosen(shared, project).await?,
+            skill_folders(shared, project).await?,
+        )),
+        None => None,
     };
     let rows = run(move || {
         let mut rows = built_in_roles();
@@ -884,7 +1074,11 @@ pub(crate) async fn role_rows(
             rows.extend(collect_roles(Where::Project(project), here));
         }
         rows.extend(collect_roles(Where::Yours, &yours));
-        add_pack_roles(&mut rows, &packs);
+        if let Some((chosen, skills)) = &here_skills {
+            add_pack_roles(&mut rows, &chosen.packs);
+            let own = known_skills(&[&skills[0].live, &skills[1].live]);
+            mark_missing(&mut rows, &own, chosen);
+        }
         rows
     })
     .await?;
@@ -895,9 +1089,10 @@ async fn role(shared: &Shared, project: ProjectId, id: RoleId) -> Result<Library
     if device_name(id.as_str()) {
         return Ok(refused(not_found(Kind::Role, id.as_str())));
     }
-    let packs = chosen(shared, project).await?.packs;
+    let chosen = chosen(shared, project).await?;
     let here = folder(shared, Where::Project(project), Kind::Role).await?;
     let yours = folder(shared, Where::Yours, Kind::Role).await?;
+    let skills = skill_folders(shared, project).await?;
     let wanted = id.as_str().to_owned();
     let found = run(move || {
         if let Some(built_in) = built_in_roles()
@@ -913,9 +1108,14 @@ async fn role(shared: &Shared, project: ProjectId, id: RoleId) -> Result<Library
                 role_row(&wanted, Some(*at), None, &raw)
             })
             .or_else(|| {
-                pack_roles(&packs)
+                pack_roles(&any_pack(&chosen.packs))
                     .into_iter()
                     .find(|(row, _)| row.id.as_str() == wanted)
+            })
+            .map(|mut found| {
+                let own = known_skills(&[&skills[0].live, &skills[1].live]);
+                mark_missing(std::slice::from_mut(&mut found), &own, &chosen);
+                found
             })
     })
     .await?;
@@ -940,22 +1140,38 @@ async fn role_save(
     if let Err(refusal) = check_role(&doc, &name, &purpose) {
         return Ok(refused(refusal));
     }
+    if let Some(refusal) = unknown_skills(shared, actor, at, &doc).await? {
+        return Ok(refused(refusal));
+    }
+    if actor.is_some()
+        && at == Where::Yours
+        && let Err(refusal) = check_yours(shared, actor, &doc.id, rev).await?
+    {
+        return Ok(refused(refusal));
+    }
     let target = folder(shared, at, Kind::Role).await?;
     let id = doc.id.as_str().to_owned();
+    let asked = doc.skills.clone();
     let flag = |on: bool| if on { "true" } else { "false" };
-    let content = render(
-        &[
-            ("id", id.as_str()),
-            ("name", name.as_str()),
-            ("purpose", purpose.as_str()),
-            ("edit", flag(doc.edit)),
-            ("index", flag(doc.index)),
-            ("mcp", flag(doc.mcp)),
-            ("mode", mode_word(doc.mode)),
-        ],
-        &doc.prompt,
-    );
-    let saved = run(move || write_file(&target, Kind::Role, &id, &content, rev)).await?;
+    let saved_file = target.file(&id);
+    let skills = run(move || saved_skills(asked.as_deref(), read_text(&saved_file).as_deref()))
+        .await?
+        .map(|list| list.join(", "));
+    let mut fields = vec![
+        ("id", id.as_str()),
+        ("name", name.as_str()),
+        ("purpose", purpose.as_str()),
+        ("edit", flag(doc.edit)),
+        ("index", flag(doc.index)),
+        ("mcp", flag(doc.mcp)),
+        ("mode", mode_word(doc.mode)),
+    ];
+    if let Some(skills) = &skills {
+        fields.push(("skills", skills.as_str()));
+    }
+    let content = render(&fields, &doc.prompt);
+    let by_person = actor.is_none();
+    let saved = run(move || write_file(&target, Kind::Role, &id, &content, rev, by_person)).await?;
     let reply = match saved {
         Ok(rev) => LibraryReply::Saved {
             at,
@@ -966,6 +1182,93 @@ async fn role_save(
     };
     announce(shared, Kind::Role, actor, &reply).await;
     Ok(reply)
+}
+
+/// An agent may list only skills that exist: yours, the project's or a pack's. A person's
+/// own save is not checked, and a skill that disappears later only shows as missing.
+pub(crate) async fn unknown_skills(
+    shared: &Shared,
+    actor: Option<SessionId>,
+    at: Where,
+    doc: &RoleDoc,
+) -> Result<Option<CallRefusal>, IpcError> {
+    let (Some(session), Some(listed)) = (actor, doc.skills.clone()) else {
+        return Ok(None);
+    };
+    if is_every_skill(&listed) {
+        return Ok(None);
+    }
+    let project = match at {
+        Where::Project(project) => project,
+        Where::Yours => project_of(shared, session).await?,
+    };
+    let skills = skill_folders(shared, project).await?;
+    let unknown = run(move || {
+        let own = known_skills(&[&skills[0].live, &skills[1].live]);
+        skill_gaps(&listed, &own, &Chosen::default())
+            .into_iter()
+            .filter(|gap| gap.why == SkillGapWhy::Gone)
+            .map(|gap| gap.name)
+            .collect::<Vec<_>>()
+    })
+    .await?;
+    Ok((!unknown.is_empty()).then(|| {
+        invalid(
+            "skills",
+            &format!("there is no skill {}", unknown.join(", ")),
+        )
+    }))
+}
+
+async fn project_of(shared: &Shared, session: SessionId) -> Result<ProjectId, IpcError> {
+    Ok(blocking(&shared.store, move |s| s.session_row(session))
+        .await
+        .map_err(|err| store_error(&err))?
+        .session
+        .project)
+}
+
+/// What an agent's save for every project meets: the skill list it keeps, and whether the
+/// project has an agent with this id.
+pub(crate) struct YoursSave {
+    pub(crate) kept: Option<Vec<String>>,
+    pub(crate) wins_over_project: bool,
+}
+
+/// Refused when `rev` is the project agent's: the save was meant to change that one.
+pub(crate) async fn check_yours(
+    shared: &Shared,
+    actor: Option<SessionId>,
+    id: &RoleId,
+    rev: Option<u64>,
+) -> Result<Result<YoursSave, CallRefusal>, IpcError> {
+    let yours = folder(shared, Where::Yours, Kind::Role).await?;
+    let here = match actor {
+        Some(session) => {
+            let project = project_of(shared, session).await?;
+            Some(folder(shared, Where::Project(project), Kind::Role).await?)
+        }
+        None => None,
+    };
+    let name = id.as_str().to_owned();
+    run(move || {
+        let saved = read_text(&yours.file(&name));
+        let project = here.and_then(|here| read_text(&here.file(&name)));
+        let of_project = rev.is_some()
+            && project.as_deref().map(rev_of) == rev
+            && saved.as_deref().map(rev_of) != rev;
+        if of_project {
+            return Err(invalid(
+                "at",
+                &format!("`{name}` is this project's agent; pass \"at\": \"project\" to change it"),
+            ));
+        }
+        Ok(YoursSave {
+            kept: saved_skills(None, saved.as_deref()),
+            wins_over_project: saved.is_none() && project.is_some(),
+        })
+    })
+    .await
 }
 
 #[derive(Clone, Copy)]
@@ -1166,23 +1469,26 @@ async fn pack_set(
     })
 }
 
-fn primer_rows(
-    project_root: &Path,
-    data_dir: Option<&Path>,
-    off: &BTreeSet<String>,
-) -> Vec<(String, String)> {
+fn skill_dirs(project_root: &Path, data: Option<&DataDir>) -> Vec<PathBuf> {
     let mut folders = Vec::new();
-    if let Some(data) = data_dir.and_then(|path| DataDir::from_flag(path).ok())
-        && let Ok(dir) = data.skills_dir()
-    {
+    if let Some(dir) = data.and_then(|data| data.skills_dir().ok()) {
         folders.push(dir);
     }
     if let Ok(dirs) = ProjectDirs::open(project_root) {
         folders.push(dirs.skills_dir());
     }
+    folders
+}
+
+fn primer_rows(
+    project_root: &Path,
+    data_dir: Option<&Path>,
+    off: &BTreeSet<String>,
+) -> Vec<(String, String)> {
+    let data = data_dir.and_then(|path| DataDir::from_flag(path).ok());
     let mut seen = BTreeSet::new();
     let mut rows = Vec::new();
-    for dir in folders {
+    for dir in skill_dirs(project_root, data.as_ref()) {
         for id in ids_in(&dir, valid_skill) {
             if off.contains(&id) || !seen.insert(id.clone()) {
                 continue;
@@ -1200,17 +1506,20 @@ fn primer_rows(
     rows
 }
 
+/// The start text with its skills part. An agent with a skill list gets only those that are
+/// on here, and the first time one of them is missing, the note for the lead's chat.
 pub(crate) async fn primer_skills(
     store: &Arc<dyn Store>,
     data_dir: Option<&Path>,
     project_root: &Path,
     project: ProjectId,
+    session: SessionId,
     primer: String,
-) -> String {
+) -> (String, Option<MissingNote>) {
     let store = Arc::clone(store);
     let data_dir = data_dir.map(Path::to_path_buf);
     let root = project_root.to_path_buf();
-    let (rows, packs) = tokio::task::spawn_blocking(move || {
+    let (rows, packs, note) = tokio::task::spawn_blocking(move || {
         let chosen = match store.settings_rows(project) {
             Ok(rows) => chosen_in(&rows, project),
             Err(err) => {
@@ -1218,13 +1527,101 @@ pub(crate) async fn primer_skills(
                 Chosen::default()
             }
         };
-        let packs: Vec<&str> = chosen.packs.iter().map(|pack| pack.id).collect();
-        (primer_rows(&root, data_dir.as_deref(), &chosen.off), packs)
+        let mut rows = primer_rows(&root, data_dir.as_deref(), &chosen.off);
+        let mut packs: Vec<&str> = chosen.packs.iter().map(|pack| pack.id).collect();
+        let data = data_dir
+            .as_deref()
+            .and_then(|path| DataDir::from_flag(path).ok());
+        let agent = head_agent(store.as_ref(), data.as_ref(), session).unwrap_or_else(|err| {
+            tracing::warn!(%err, "the agent's skill list could not be read");
+            None
+        });
+        let mut note = None;
+        if let Some((head, role)) = agent
+            && let Some(listed) = &role.skills
+        {
+            for (row, _) in pack_skills(&chosen.packs, &chosen.off) {
+                if !row.off && !rows.iter().any(|(own, _)| own == row.name.as_str()) {
+                    rows.push((row.name.as_str().to_owned(), row.description));
+                }
+            }
+            rows.retain(|(name, _)| is_listed(listed, name));
+            packs.clear();
+            note = missing_note(
+                &skill_dirs(&root, data.as_ref()),
+                &chosen,
+                project,
+                &head,
+                &role,
+            );
+        }
+        (rows, packs, note)
     })
     .await
     .unwrap_or_else(|err| {
         tracing::warn!(%err, "the skills could not be listed for the primer");
-        (Vec::new(), Vec::new())
+        (Vec::new(), Vec::new(), None)
     });
-    primer_with_skills(primer, &rows, &packs)
+    (primer_with_skills(primer, &rows, &packs), note)
+}
+
+/// The note for the lead's chat, and the key that says it was posted.
+pub(crate) struct MissingNote {
+    key: String,
+    event: NewEvent,
+}
+
+fn missing_note(
+    skill_dirs: &[PathBuf],
+    chosen: &Chosen,
+    project: ProjectId,
+    head: &HeadRecord,
+    role: &RoleDef,
+) -> Option<MissingNote> {
+    let listed = role.skills.as_deref().unwrap_or_default();
+    let folders: Vec<&Path> = skill_dirs.iter().map(PathBuf::as_path).collect();
+    let missing = skill_gaps(listed, &known_skills(&folders), chosen);
+    if missing.is_empty() {
+        return None;
+    }
+    let event = SkillsMissingEvent {
+        session: head.lead,
+        head: head.id,
+        agent: role.id.clone(),
+        name: role.label.clone(),
+        listed: u32::try_from(listed.len()).unwrap_or(u32::MAX),
+        missing,
+    };
+    Some(MissingNote {
+        key: format!("skills.noted:{}:{}", project.0, role.id.as_str()),
+        event: NewEvent {
+            topic: Topic::session(head.lead),
+            kind: SKILLS_MISSING_KIND.to_owned(),
+            payload: serde_json::to_value(event).ok()?,
+        },
+    })
+}
+
+/// Once per project and agent, also when two of its heads start together. Remembered only
+/// after it was published.
+pub(crate) async fn post_missing_note(store: &Arc<dyn Store>, hub: &EventHub, note: MissingNote) {
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _held = ONE_AT_A_TIME.lock().await;
+    let MissingNote { key, event } = note;
+    let wanted = key.clone();
+    match blocking(store, move |s| s.kv_get(&wanted)).await {
+        Ok(None) => {}
+        Ok(Some(_)) => return,
+        Err(err) => {
+            tracing::warn!(%err, "whether the skills note was posted could not be read");
+            return;
+        }
+    }
+    if let Err(err) = hub.publish(event).await {
+        tracing::warn!(%err, "the note about missing skills could not be published");
+        return;
+    }
+    if let Err(err) = blocking(store, move |s| s.kv_set(&key, "1")).await {
+        tracing::warn!(%err, "the posted skills note could not be remembered");
+    }
 }

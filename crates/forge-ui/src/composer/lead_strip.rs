@@ -197,7 +197,7 @@ pub fn show_lead_strip(
         }
         let chip_height = theme.sizes.seg_item - theme.space.s2;
         for head in &open {
-            let role = head.row.role.as_str();
+            let role = head.role_word();
             let label =
                 painter.layout_no_wrap(role.to_owned(), font_medium(theme.text.dense), c.text_2);
             let dot = StateDot::size(theme) - theme.space.s2;

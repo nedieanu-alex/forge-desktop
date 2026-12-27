@@ -7,11 +7,12 @@ use egui::{
 };
 use forge_core::Event;
 use forge_core::ipc::PersonTarget;
-use forge_core::ipc_m8::ThemeKind;
+use forge_core::ipc_m8::{ThemeCall, ThemeKind, ThemeReply};
 use forge_core::ipc_settings::SettingsView;
 use forge_core::settings::{
     APPEARANCE_FOLLOW_SYSTEM, APPEARANCE_ICONS, APPEARANCE_THEME, APPEARANCE_THEME_LIGHT,
-    EDITOR_AGENT_MARKS, EDITOR_FONT_SIZE, UI_DENSITY, UI_FONT_SIZE, UI_OPEN_IN, UI_REDUCE_MOTION,
+    EDITOR_AGENT_MARKS, EDITOR_FONT_SIZE, ICONS_FORGE, ICONS_NONE, UI_DENSITY, UI_FONT_SIZE,
+    UI_OPEN_IN, UI_REDUCE_MOTION,
 };
 use forge_core::views_m8::{Appearance, IconSetRow, Origin, StoreRow, ThemeRow, ThemeView};
 use serde::Deserialize;
@@ -23,13 +24,14 @@ use crate::agent::port::{decode_view, refusal_code};
 use crate::agent::{AgentPort, PortCommandId, PortOutcome};
 use crate::appearance_toast::{self as notice, Change};
 use crate::drive::mark::AgentControl;
+use crate::ide::file_icons::{Entry as FileEntry, FileIcons};
 use crate::shell::Toast;
 use crate::theme::{Density, Theme, color_of, font_medium, font_regular, font_semibold};
 use crate::theme_zed;
 
 const BUILTIN_DARK: &str = "Forge Dark";
 const BUILTIN_LIGHT: &str = "Forge Light";
-const NO_ICONS: &str = "none";
+const SAMPLE_FILES: [&str; 4] = ["app.ts", "main.rs", "README.md", "package.json"];
 const SETTINGS_REFUSED: &str = "settings.refused";
 const UI_FONT_RANGE: (i64, i64) = (11, 18);
 const EDITOR_FONT_RANGE: (i64, i64) = (10, 24);
@@ -44,6 +46,7 @@ enum Pending {
     Settings,
     Themes,
     Icons,
+    IconSet(String),
     Theme(String),
     Set {
         key: String,
@@ -68,7 +71,6 @@ struct IconCard {
     value: String,
     title: String,
     by: String,
-    imported: bool,
 }
 
 #[derive(Debug, Default)]
@@ -92,6 +94,9 @@ pub struct State {
     cache: HashMap<String, Theme>,
     loading: HashSet<String>,
     failed: HashSet<String>,
+    forge_icons: FileIcons,
+    /// One per imported set whose card has been on screen.
+    set_icons: HashMap<String, FileIcons>,
     selected: Option<String>,
     preview: Option<String>,
     filter: String,
@@ -108,6 +113,7 @@ pub struct State {
 }
 
 enum Do {
+    PreviewIcons(String),
     Select(String),
     Preview(String),
     StopPreview,
@@ -279,13 +285,26 @@ impl State {
         self.entries.iter().find(|entry| entry.name == name)
     }
 
+    fn card_icons(&self, value: &str) -> Option<&FileIcons> {
+        match value {
+            ICONS_FORGE => {
+                self.forge_icons.use_forge();
+                Some(&self.forge_icons)
+            }
+            value => self.set_icons.get(value),
+        }
+    }
+
     fn icon_cards(&self) -> Vec<IconCard> {
-        let mut cards = vec![IconCard {
-            value: NO_ICONS.to_owned(),
-            title: "Forge (built in)".to_owned(),
-            by: "monochrome".to_owned(),
-            imported: false,
-        }];
+        let built_in = |value: &str, title: &str, by: &str| IconCard {
+            value: value.to_owned(),
+            title: title.to_owned(),
+            by: by.to_owned(),
+        };
+        let mut cards = vec![
+            built_in(ICONS_FORGE, "Forge", "built in"),
+            built_in(ICONS_NONE, "None", "no icons"),
+        ];
         cards.extend(self.icon_sets.iter().map(|row| {
             IconCard {
                 value: row.name.clone(),
@@ -294,7 +313,6 @@ impl State {
                     .author
                     .clone()
                     .unwrap_or_else(|| origin_tag(&row.origin).to_owned()),
-                imported: true,
             }
         }));
         cards
@@ -416,6 +434,13 @@ impl State {
     fn run(&mut self, port: &mut dyn AgentPort, person: PersonTarget, todo: Vec<Do>) {
         for action in todo {
             match action {
+                Do::PreviewIcons(name) => {
+                    let icons = FileIcons::default();
+                    icons.use_none();
+                    self.set_icons.insert(name.clone(), icons);
+                    let id = port.themes(ThemeCall::IconSet { name: name.clone() });
+                    self.pending.insert(id, Pending::IconSet(name));
+                }
                 Do::Select(name) => {
                     self.failed.remove(&name);
                     self.selected = Some(name);
@@ -506,9 +531,21 @@ pub fn apply(state: &mut State, id: PortCommandId, result: &Result<PortOutcome, 
             Err(message) => state.note = Some(message),
         },
         Pending::Icons => match read_view::<Listing<IconSetRow>>(result) {
-            Ok(list) => state.icon_sets = list.rows,
+            Ok(list) => {
+                state.icon_sets = list.rows;
+                state.set_icons.clear();
+            }
             Err(message) => state.note = Some(message),
         },
+        Pending::IconSet(name) => {
+            if let Ok(PortOutcome::Themes {
+                reply: ThemeReply::IconSet(view),
+            }) = result
+                && let Some(icons) = state.set_icons.get(&name)
+            {
+                icons.use_set(view.clone());
+            }
+        }
         Pending::Theme(name) => {
             state.loading.remove(&name);
             match read_view::<ThemeView>(result) {
@@ -1293,7 +1330,11 @@ fn icons_section(ui: &mut Ui, theme: &Theme, state: &State, todo: &mut Vec<Do>) 
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
                     for card in cards.iter().skip(row * 3).take(3) {
-                        icon_card(ui, theme, card, card.value == current, width, todo);
+                        let icons = state.card_icons(&card.value);
+                        if icons.is_none() && card.value != ICONS_NONE {
+                            todo.push(Do::PreviewIcons(card.value.clone()));
+                        }
+                        icon_card(ui, theme, card, icons, card.value == current, width, todo);
                     }
                 });
             }
@@ -1305,6 +1346,7 @@ fn icon_card(
     ui: &mut Ui,
     theme: &Theme,
     card: &IconCard,
+    icons: Option<&FileIcons>,
     on: bool,
     width: f32,
     todo: &mut Vec<Do>,
@@ -1313,59 +1355,52 @@ fn icon_card(
     let (rect, response) =
         ui.allocate_exact_size(vec2(width, theme.sizes.icon_card), Sense::click());
     let control_id = format!("appearance.icons:{}", card.value);
-    AgentControl::button(control_id, card.title.as_str())
+    AgentControl::button(control_id, format!("File icons: {}", card.title))
         .selected(on)
         .action("settings.set")
         .attach(ui, &response);
-    let ring = if on {
-        c.text
-    } else if response.hovered() {
-        c.text_disabled
-    } else {
-        c.border_strong
-    };
-    let fill = if response.is_pointer_button_down_on() {
-        c.selected
-    } else {
-        c.seg_bg
-    };
+    let fill = kit::state_fill(theme, Some(kit::interaction(&response)), c.card_bg());
     ui.painter().rect(
         rect,
-        CornerRadius::same(theme.radii.r9),
+        CornerRadius::same(theme.radii.r10),
         fill,
-        Stroke::new(1.0, ring),
+        Stroke::new(1.0, if on { c.accent } else { c.border }),
         StrokeKind::Inside,
     );
     let pad = theme.space.s10;
-    let glyphs = [
-        ("TS", theme.ansi.blue),
-        ("RS", c.engine_claude),
-        ("MD", theme.ansi.cyan),
-        ("{}", c.warn),
-    ];
+    let top_left = rect.min + vec2(pad, pad);
     let swatch = theme.sizes.icon_swatch;
-    for (index, (text, tint)) in glyphs.into_iter().enumerate() {
-        let at = Rect::from_min_size(
-            pos2(
-                rect.left() + pad + (swatch + theme.space.s6) * index as f32,
-                rect.top() + pad,
-            ),
-            vec2(swatch, swatch),
-        );
-        let (fill, ink) = if card.imported {
-            (c.hover_strong, tint)
-        } else {
-            (c.hover_strong, c.text_2)
-        };
-        ui.painter()
-            .rect_filled(at, CornerRadius::same(theme.radii.r6), fill);
+    if card.value == ICONS_NONE {
         ui.painter().text(
-            at.center(),
-            Align2::CENTER_CENTER,
-            text,
-            FontId::monospace(theme.text.chip_small),
-            ink,
+            pos2(top_left.x, top_left.y + swatch / 2.0),
+            Align2::LEFT_CENTER,
+            SAMPLE_FILES[..2].join("    "),
+            font_regular(theme.text.dense),
+            c.text_2,
         );
+    } else {
+        let size = theme.sizes.icon_inline;
+        for (index, file) in SAMPLE_FILES.into_iter().enumerate() {
+            let at = Rect::from_min_size(
+                top_left + vec2((swatch + theme.space.s6) * index as f32, 0.0),
+                vec2(swatch, swatch),
+            );
+            ui.painter()
+                .rect_filled(at, CornerRadius::same(theme.radii.r6), c.panel);
+            if let Some(icons) = icons
+                && ui.is_rect_visible(at)
+            {
+                let left = pos2(at.center().x - size / 2.0, at.center().y);
+                icons.paint(
+                    ui.painter(),
+                    theme,
+                    FileEntry::File(file),
+                    left,
+                    size,
+                    false,
+                );
+            }
+        }
     }
     let name_y = rect.top() + pad + swatch + theme.space.s10;
     let name = ui.painter().text(

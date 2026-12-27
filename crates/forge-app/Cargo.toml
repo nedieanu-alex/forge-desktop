@@ -49,6 +49,13 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSArray", "NSData", "NSDictionary", "NSError", "NSJSONSerialization", "NSKeyValueObserving", "NSObject", "NSProcessInfo", "NSString", "NSThread", "NSURL", "NSURLRequest", "NSURLResponse", "NSValue"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKBackForwardList", "WKBackForwardListItem", "WKContentWorld", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKOpenPanelParameters", "WKPreferences", "WKScriptMessage", "WKScriptMessageHandler", "WKSecurityOrigin", "WKSnapshotConfiguration", "WKUIDelegate", "WKUserContentController", "WKUserScript", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKWindowFeatures"] }
 
+# Linux draws its web panes from a helper process that loads GTK and WebKitGTK at run time, so
+# the window needs only the window system.
+[target.'cfg(target_os = "linux")'.dependencies]
+base64.workspace = true
+libc = "0.2"
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+
 [target.'cfg(windows)'.build-dependencies]
 winresource = "=0.1.34"
 

@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use forge_core::ProjectId;
+use forge_core::agent::{EffortLevel, ModelId};
+use forge_core::engine::EngineKind;
 use forge_core::hydra::RoleId;
+use forge_core::ipc::ModelInfo;
 use forge_core::ipc_m8::{
     Consumer, LibraryReply, McpName, McpServerDoc, RuleId, SecretKind, VaultName,
 };
@@ -40,7 +43,8 @@ fn setting(key: &str, value: Value, security: bool) -> Value {
 fn settings() -> Value {
     json!({"project": 1, "rev": 1, "rows": [
         setting("index.backend", json!("index3d"), false),
-        setting("pair.default", json!("opus-codex"), false),
+        setting("pair.default", json!("optimus"), false),
+        setting("skills.off", json!(["typescript-best-practices", "blog-voice"]), false),
         setting("agents.appearance", json!(true), false),
         setting("mcp.agent_add", json!("ask"), false),
         setting("automations.webhook", json!(false), true),
@@ -50,51 +54,204 @@ fn settings() -> Value {
     ]})
 }
 
-fn pairs() -> Value {
-    json!({"pairs": [
-        {
-            "id": "opus-codex", "label": "Opus + Codex", "built_in": true,
-            "lead": "claude opus", "roles": {"worker": "codex medium"},
-            "lead_spec": {"engine": "claude", "model": "opus", "effort": null},
-            "role_specs": {"worker": {"engine": "codex", "model": null, "effort": "medium"}},
-            "max_heads": 2, "rev": null,
-        },
-        {
-            "id": "review-squad", "label": "Review squad", "built_in": false,
-            "lead": "claude opus high",
-            "roles": {"reviewer": "claude opus high", "tester": "claude sonnet medium"},
-            "lead_spec": {"engine": "claude", "model": "opus", "effort": "high"},
-            "role_specs": {
-                "reviewer": {"engine": "claude", "model": "opus", "effort": "high"},
-                "tester": {"engine": "claude", "model": "sonnet", "effort": "medium"},
-            },
-            "max_heads": 3, "rev": 4,
-        },
-    ]})
+fn spec(engine: &str, model: Option<&str>, effort: &str) -> Value {
+    json!({"engine": engine, "model": model, "effort": effort})
 }
 
-fn role(id: &str, name: &str, purpose: &str, at: &str, edit: bool) -> Value {
+fn pair(id: &str, label: &str, built_in: bool, roles: Value, max: u8) -> Value {
+    let lead = spec("claude", Some("opus"), "high");
     json!({
-        "id": id, "name": name, "purpose": purpose, "at": at, "edit": edit,
-        "index": true, "mcp": false, "mode": "ask", "rev": 3,
-        "prompt": "Read the diff and the tests it touches. Report what is wrong and why.",
+        "id": id, "label": label, "built_in": built_in, "lead": "claude opus high", "roles": {},
+        "lead_spec": lead, "role_specs": roles, "max_heads": max,
+        "rev": if built_in { Value::Null } else { json!(4) },
     })
 }
 
-fn roles() -> Value {
-    json!({"roles": [
-        role("reviewer", "Reviewer", "Reads a diff and reports problems; never edits", "built-in", false),
-        role("tester", "Tester", "Writes and runs tests for a change", "built-in", true),
-        role("docs-writer", "Docs writer", "Keeps the README and guides true", "project", true),
+fn pairs() -> Value {
+    let worker = spec("claude", Some("sonnet"), "high");
+    let checker = spec("codex", None, "medium");
+    let architect = spec("claude", Some("opus"), "high");
+    json!({"pairs": [
+        pair("optimus", "Optimus", false, json!({
+            "careful-worker": worker, "strict-checker": checker, "architect": architect,
+        }), 3),
+        pair("night-crew", "Night crew", false, json!({"careful-worker": worker}), 2),
+        pair("opus-codex", "Opus + Codex", true, json!({"worker": checker}), 2),
     ]})
 }
 
+struct Sample {
+    id: &'static str,
+    name: &'static str,
+    purpose: &'static str,
+    at: &'static str,
+    pack: Option<&'static str>,
+    skills: &'static [&'static str],
+}
+
+const fn sample(
+    id: &'static str,
+    name: &'static str,
+    purpose: &'static str,
+    at: &'static str,
+) -> Sample {
+    Sample {
+        id,
+        name,
+        purpose,
+        at,
+        pack: None,
+        skills: &[],
+    }
+}
+
+const fn listing(mut agent: Sample, skills: &'static [&'static str]) -> Sample {
+    agent.skills = skills;
+    agent
+}
+
+const fn from_pack(mut agent: Sample) -> Sample {
+    agent.pack = Some("engineering");
+    agent
+}
+
+const AGENTS: [Sample; 10] = [
+    sample(
+        "screen-builder",
+        "Screen builder for the marketing pages",
+        "Builds screens from an approved design",
+        "yours",
+    ),
+    listing(
+        sample(
+            "careful-worker",
+            "Careful worker",
+            "Builds one clear piece of work and proves it",
+            "yours",
+        ),
+        &[
+            "engineering-principles",
+            "tdd",
+            "blast-radius",
+            "typescript-best-practices",
+        ],
+    ),
+    listing(
+        sample(
+            "strict-checker",
+            "Strict checker",
+            "Tries to break it, fixes nothing",
+            "yours",
+        ),
+        &["tdd", "blast-radius"],
+    ),
+    listing(
+        sample(
+            "release-notes-writer",
+            "Release notes writer",
+            "Turns merged work into plain notes",
+            "project",
+        ),
+        &["release-notes"],
+    ),
+    from_pack(sample(
+        "adversarial-reviewer",
+        "Adversarial reviewer",
+        "Tries to break a change, reports only what it proved",
+        "pack",
+    )),
+    from_pack(sample(
+        "comment-reviewer",
+        "Comment reviewer",
+        "Finds comments that only repeat the code",
+        "pack",
+    )),
+    sample("worker", "Worker", "Builds", "built-in"),
+    sample("tester", "Tester", "Writes and runs tests", "built-in"),
+    sample("reviewer", "Reviewer", "Reads and reports", "built-in"),
+    sample(
+        "architect",
+        "Architect",
+        "Plans before a big change",
+        "built-in",
+    ),
+];
+
+fn role(agent: &Sample) -> Value {
+    let prompt = match agent.id {
+        "careful-worker" => {
+            "Build exactly what the brief asks, in small edits. Read how the code around it works first. Write a failing test before a bug fix. Run only the tests you touched, and say what you did not check."
+        }
+        "architect" => {
+            "Plan the change before any code: what to touch, in which order and what could break. Do not edit files."
+        }
+        _ => agent.purpose,
+    };
+    let mut role = json!({
+        "id": agent.id, "name": agent.name, "purpose": agent.purpose, "at": agent.at,
+        "edit": agent.id != "strict-checker", "index": true, "mcp": false, "mode": "build",
+        "rev": 3, "pack": agent.pack,
+        "prompt": prompt,
+    });
+    if !agent.skills.is_empty() {
+        role["skills"] = json!(agent.skills);
+    }
+    if agent.skills.contains(&"typescript-best-practices") {
+        role["missing"] = json!([{"name": "typescript-best-practices", "why": "off"}]);
+    }
+    role
+}
+
+fn roles() -> Value {
+    json!({"roles": AGENTS.iter().map(role).collect::<Vec<_>>()})
+}
+
+/// The skills the engineering pack shows first, with the words the pictures use.
+const FIRST_SKILLS: [(&str, &str); 5] = [
+    (
+        "engineering-principles",
+        "Read before designing, changing, reviewing or calling a task done",
+    ),
+    ("tdd", "Failing test first, then the fix"),
+    (
+        "blast-radius",
+        "Find what a change could break before it ships, and prove it is safe",
+    ),
+    (
+        "typescript-best-practices",
+        "Rules for types, narrowing and boundaries",
+    ),
+    ("unslop", "Remove the usual signs of machine-written text"),
+];
+
 fn skills() -> Value {
-    json!({"skills": [
-        {"name": "release-notes", "description": "Write release notes from the merged branches", "at": "project", "off": false, "tokens": 120, "rev": 7},
-        {"name": "tidy-imports", "description": "Sort and prune imports in the files a change touches", "at": "yours", "off": false, "tokens": 64, "rev": 2},
-        {"name": "blog-voice", "description": "Match the tone of the existing blog posts", "at": "project", "off": true, "tokens": 90, "rev": 1},
-    ]})
+    let mut rows = vec![
+        json!({"name": "release-notes", "description": "Write release notes from the merged branches", "at": "project", "off": false, "tokens": 120, "rev": 7}),
+        json!({"name": "tidy-imports", "description": "Sort and prune imports in the files a change touches", "at": "yours", "off": false, "tokens": 64, "rev": 2}),
+        json!({"name": "blog-voice", "description": "Match the tone of the existing blog posts", "at": "project", "off": true, "tokens": 90, "rev": 1}),
+    ];
+    let in_pack = |name: &str, description: &str| {
+        json!({"name": name, "description": description, "at": "pack", "pack": "engineering",
+               "off": name == "typescript-best-practices", "tokens": 80})
+    };
+    rows.extend(
+        FIRST_SKILLS
+            .iter()
+            .map(|(name, about)| in_pack(name, about)),
+    );
+    if let Some(engineering) = forge_packs::pack("engineering") {
+        rows.extend(
+            pack_parts(engineering.skills, "description")
+                .iter()
+                .filter_map(|part| {
+                    let name = part["name"].as_str()?;
+                    let first = FIRST_SKILLS.iter().any(|(known, _)| *known == name);
+                    let about = part["description"].as_str().unwrap_or_default();
+                    (!first).then(|| in_pack(name, about))
+                }),
+        );
+    }
+    json!({ "skills": rows })
 }
 
 fn pack(pack: &forge_packs::Pack) -> Value {
@@ -102,6 +259,7 @@ fn pack(pack: &forge_packs::Pack) -> Value {
         "id": pack.id, "label": pack.label, "description": pack.description,
         "source": pack.source, "url": pack.url, "licence": pack.licence, "version": pack.version,
         "icon": pack.icon, "on": matches!(pack.id, "engineering" | "seo"),
+        "skills": pack.skills.len(), "roles": pack.roles.len(),
     })
 }
 
@@ -282,7 +440,7 @@ fn plan_usage() -> Value {
 
 fn updates() -> Value {
     json!({
-        "switch_on": false, "current": "0.1.0", "install_dir": "D:\\Apps\\Forge",
+        "switch_on": false, "current": env!("CARGO_PKG_VERSION"), "install_dir": "D:\\Apps\\Forge",
         "last_check_ms": forge_core::now_ms() - DAY, "result": {"state": "never"},
         "checking": false,
     })
@@ -291,7 +449,7 @@ fn updates() -> Value {
 fn doctor() -> Value {
     json!({
         "report": 2,
-        "forge": {"version": "0.1.0", "build": "1a2b3c", "protocol": 30, "schema": 13,
+        "forge": {"version": env!("CARGO_PKG_VERSION"), "build": "1a2b3c", "protocol": 30, "schema": 13,
                   "os": "windows", "arch": "x86_64", "dev_ui_drive": false},
         "paths": {"data_dir": "D:/ForgeData", "source": "default",
                   "exe_dir": "D:/Apps/Forge", "pointer_file": "D:/Apps/Forge/forge-data-dir.txt",
@@ -311,7 +469,7 @@ fn doctor() -> Value {
         "tools": [],
         "web": {"webview": "131.0", "chrome": "not used"},
         "remote": null,
-        "updates": {"switch_on": false, "current": "0.1.0", "install_dir": "D:/Apps/Forge",
+        "updates": {"switch_on": false, "current": env!("CARGO_PKG_VERSION"), "install_dir": "D:/Apps/Forge",
                     "result": {"state": "never"}, "checking": false},
         "crashes": {"count": 0, "closed_unexpectedly": false, "newest": null},
         "problems": [],
@@ -494,6 +652,35 @@ fn remote() -> RemoteSettings {
     }
 }
 
+/// The settings sample with engines that name their models, for Agents and pairs.
+pub fn team_port(data_dir: &std::path::Path, base: FakePort) -> FakePort {
+    let mut engines = crate::sample::engines();
+    for engine in &mut engines {
+        engine.installed = true;
+        if engine.kind == EngineKind::Claude {
+            engine.models = [("opus", "Opus 5.6"), ("sonnet", "Sonnet 5.6")]
+                .into_iter()
+                .filter_map(|(id, name)| model(id, name))
+                .collect();
+        }
+    }
+    settings_port(data_dir, base).with_engines(engines)
+}
+
+fn model(id: &str, name: &str) -> Option<ModelInfo> {
+    let level = |level: &str| EffortLevel::try_from(level).ok();
+    Some(ModelInfo {
+        id: ModelId::try_from(id).ok()?,
+        name: name.to_owned(),
+        efforts: ["low", "medium", "high", "max"]
+            .into_iter()
+            .filter_map(level)
+            .collect(),
+        default_effort: None,
+        released: None,
+    })
+}
+
 pub fn settings_port(data_dir: &std::path::Path, base: FakePort) -> FakePort {
     let mut port = base
         .with_engines(crate::sample::engines())
@@ -503,7 +690,7 @@ pub fn settings_port(data_dir: &std::path::Path, base: FakePort) -> FakePort {
         .with_read(
             "app.version",
             read(
-                json!({"version": "0.1.0", "build": "1a2b3c4", "protocol": 30, "schema": 13,
+                json!({"version": env!("CARGO_PKG_VERSION"), "build": "1a2b3c4", "protocol": 30, "schema": 13,
                         "data_dir": data_dir.display().to_string()}),
             ),
         )
@@ -527,8 +714,8 @@ pub fn settings_port(data_dir: &std::path::Path, base: FakePort) -> FakePort {
             "crash.reports",
             read(json!({"total": 0, "rows": [], "name": null, "text": ""})),
         );
-    if let Some(first) = roles()["roles"][0].as_object() {
-        port = port.with_read("role", read(Value::Object(first.clone())));
+    for agent in &AGENTS {
+        port = port.with_read_of("role", agent.id, read(role(agent)));
     }
     if let Some(data) = grants() {
         port = port.with_read("grants", read(data));

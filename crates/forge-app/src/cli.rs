@@ -70,6 +70,21 @@ pub enum Command {
         json: bool,
     },
     /// Connect to the daemon and print one JSON line (diagnostic).
+    #[cfg(target_os = "linux")]
+    #[command(
+        hide = true,
+        about = "Draw the web panes. The window starts this hidden command."
+    )]
+    WebHost,
+    #[cfg(target_os = "linux")]
+    #[command(
+        hide = true,
+        about = "Show one dialog. The window starts this hidden command."
+    )]
+    WebDialog {
+        #[arg(long, value_name = "JSON", help = "What to ask for.")]
+        request: String,
+    },
     #[command(hide = true)]
     Ping {
         /// Start the daemon if it is not running.

@@ -243,6 +243,19 @@ pub struct Sizes {
     pub talk_bar: f32,
     pub talk_pill: f32,
     pub talk_menu: f32,
+    pub brain_nav: f32,
+    pub brain_changes: f32,
+    /// Agents and pairs: the panel beside the team, the pair picker, a team card (and the
+    /// width under which its engine moves to a line of its own), the tree, the steppers and
+    /// the skills window.
+    pub agent_panel: f32,
+    pub pair_picker: f32,
+    pub agent_card: f32,
+    pub agent_card_wide: f32,
+    pub tree_indent: f32,
+    pub tree_trunk: f32,
+    pub stepper: f32,
+    pub skills_window: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -265,6 +278,7 @@ pub struct TextSizes {
     pub terminal: f32,
     pub terminal_line: f32,
     pub card_title: f32,
+    pub panel_title: f32,
     pub rail_label: f32,
     pub button: f32,
 }
@@ -628,6 +642,16 @@ impl Theme {
                 talk_bar: 58.0,
                 talk_pill: 44.0,
                 talk_menu: 340.0,
+                brain_nav: 212.0,
+                brain_changes: 288.0,
+                agent_panel: 452.0,
+                pair_picker: 250.0,
+                agent_card: 66.0,
+                agent_card_wide: 440.0,
+                tree_indent: 34.0,
+                tree_trunk: 16.0,
+                stepper: 30.0,
+                skills_window: 640.0,
             },
             text: TextSizes {
                 base: 14.0,
@@ -648,6 +672,7 @@ impl Theme {
                 terminal: 12.0,
                 terminal_line: 19.0,
                 card_title: 13.5,
+                panel_title: 17.0,
                 rail_label: 10.5,
                 button: 13.0,
             },
@@ -824,6 +849,7 @@ impl Theme {
             &mut t.chip,
             &mut t.chip_small,
             &mut t.card_title,
+            &mut t.panel_title,
             &mut t.rail_label,
             &mut t.button,
         ] {
@@ -949,8 +975,21 @@ impl Theme {
         };
         #[cfg(not(any(windows, target_os = "macos")))]
         let (root, names): (std::path::PathBuf, &[&str]) = {
-            let _ = script;
-            (std::path::PathBuf::new(), &[])
+            let names: &[&str] = match script {
+                Script::Han | Script::Kana | Script::Hangul => &[
+                    "opentype/noto/NotoSansCJK-Regular.ttc",
+                    "google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc",
+                    "google-noto-cjk/NotoSansCJK-Regular.ttc",
+                    "noto-cjk/NotoSansCJK-Regular.ttc",
+                    "truetype/droid/DroidSansFallbackFull.ttf",
+                ],
+                Script::Emoji => &[
+                    "truetype/noto/NotoColorEmoji.ttf",
+                    "google-noto-color-emoji-fonts/NotoColorEmoji.ttf",
+                    "noto/NotoColorEmoji.ttf",
+                ],
+            };
+            ("/usr/share/fonts".into(), names)
         };
         names.iter().map(|name| (root.join(name), 0)).collect()
     }
@@ -967,6 +1006,14 @@ impl Theme {
         }
         #[cfg(target_os = "macos")]
         files.push("/System/Library/Fonts/Apple Symbols.ttf".into());
+        #[cfg(not(any(windows, target_os = "macos")))]
+        for file in [
+            "truetype/dejavu/DejaVuSans.ttf",
+            "dejavu-sans-fonts/DejaVuSans.ttf",
+            "TTF/DejaVuSans.ttf",
+        ] {
+            files.push(std::path::Path::new("/usr/share/fonts").join(file));
+        }
         files
     }
 

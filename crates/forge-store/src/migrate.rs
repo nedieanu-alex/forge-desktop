@@ -94,6 +94,16 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "session_origins_by",
         sql: include_str!("../migrations/0016_session_origins_by.sql"),
     },
+    Migration {
+        version: 17,
+        name: "forge_file_icons",
+        sql: include_str!("../migrations/0017_forge_file_icons.sql"),
+    },
+    Migration {
+        version: 18,
+        name: "brain",
+        sql: include_str!("../migrations/0018_brain.sql"),
+    },
 ];
 
 /// The highest version in `migrations` (0 when empty).

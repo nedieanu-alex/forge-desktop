@@ -449,7 +449,7 @@ fn page_of(key: &str) -> &'static str {
         "appearance" | "ui" if key != UI_OPEN_IN => "Appearance",
         "workspace" | "agents" | "pc" => "Permissions",
         "mcp" => "MCP servers",
-        "pair" => "Hydra pairs",
+        "pair" => "Agents and pairs",
         "skills" | "packs" => "Skills",
         "paths" | "tools" => "Installed tools",
         _ => "General",

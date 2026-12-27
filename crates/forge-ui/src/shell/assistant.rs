@@ -1043,6 +1043,8 @@ impl Shell {
                     self.state.rewind_dialog = Some((session, checkpoint));
                 }
                 TranscriptAction::FocusHead { .. } => {}
+                TranscriptAction::Lesson(call) => self.state.lesson_calls.push(call),
+                TranscriptAction::TurnOnSkills(gaps) => self.state.skill_calls.asks.push(gaps),
             }
         }
     }

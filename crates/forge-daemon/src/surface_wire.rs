@@ -26,6 +26,9 @@ use forge_core::surface::approval::{
     self, APPROVAL_DECIDED, ApprovalCall, ApprovalId, ApprovalRefusal, ApprovalReply, ApprovalView,
     Asker, FEATURE as APPROVALS_FEATURE,
 };
+use forge_core::surface::brain::{
+    BRAIN_DELETE, BRAIN_KEEP, BRAIN_LEARNING, BRAIN_REFUSE, BRAIN_SWITCH,
+};
 use forge_core::surface::careful::HIS_ADMIN;
 use forge_core::surface::catalogue::{input_project, validate_act, validate_read};
 use forge_core::surface::grants::{
@@ -754,6 +757,11 @@ fn class_word(class: Class) -> &'static str {
 }
 
 const WORKFLOW_NEVER: &[&str] = &[
+    BRAIN_KEEP,
+    BRAIN_REFUSE,
+    BRAIN_SWITCH,
+    BRAIN_DELETE,
+    BRAIN_LEARNING,
     SETTINGS_SET,
     GRANT_SET,
     GRANT_LEADS_SET,
@@ -859,6 +867,16 @@ fn workflow_reach(who: &WorkflowCaller, target: Target, facts: &Facts) -> Result
     }
 }
 
+/// A step saves an agent into its project unless it names another place.
+fn workflow_input(id: &str, mut input: serde_json::Value) -> serde_json::Value {
+    if id == forge_core::surface::library::ROLE_SAVE
+        && let Some(fields) = input.as_object_mut()
+    {
+        fields.entry("at").or_insert_with(|| "project".into());
+    }
+    input
+}
+
 pub(crate) async fn act_as_workflow(
     shared: &Shared,
     who: WorkflowCaller,
@@ -880,6 +898,7 @@ pub(crate) async fn act_as_workflow(
     let spec = catalogue().action(action)?;
     workflow_may_run(spec.id, spec.feature, spec.class, spec.person)?;
     validate_act(spec, &input)?;
+    let input = workflow_input(spec.id, input);
     let target = input_project(&input);
     let marker = who.clone();
     let caller = Caller::Workflow(who);
@@ -1991,10 +2010,21 @@ async fn run_typed(
             format!("`{id}` bound to a request outside its catalogue entry"),
         ));
     }
-    match ACTOR
+    let reach = actor.map(|actor| (actor, crate::brain_wire::reach_of(&typed)));
+    // A message takes the sender's mark along before the receiver's turn can start.
+    if let Some((actor, reach @ crate::brain_wire::Reach::Message(_))) = reach {
+        keep_reach(shared, actor, reach, None).await?;
+    }
+    let done = ACTOR
         .scope(actor, handle_request(shared, connection, typed))
-        .await
+        .await;
+    if let Some((actor, reach)) = reach
+        && let Ok((reply, _)) = &done
+        && !matches!(reach, crate::brain_wire::Reach::Message(_))
     {
+        keep_reach(shared, actor, reach, Some(reply.clone())).await?;
+    }
+    match done {
         Ok((reply, None)) => Ok(reply),
         Ok((_, Some(_))) => Err(refuse(
             SurfaceErrorCode::Internal,
@@ -2013,6 +2043,22 @@ async fn run_typed(
             Err(refusal)
         }
     }
+}
+
+async fn keep_reach(
+    shared: &Shared,
+    actor: SessionId,
+    reach: crate::brain_wire::Reach,
+    reply: Option<Reply>,
+) -> Result<(), SurfaceError> {
+    if reach == crate::brain_wire::Reach::Nothing {
+        return Ok(());
+    }
+    blocking(&shared.store, move |s| {
+        crate::brain_wire::reached(s, actor, reach, reply.as_ref())
+    })
+    .await
+    .map_err(|err| internal(&err))
 }
 
 fn teach_input(refusal: &mut SurfaceError, id: &str) {
@@ -2272,6 +2318,26 @@ async fn act_outcome(
                 message: format!("{}; nothing was asked", err.message),
                 ..err
             })?,
+        (
+            Caller::Agent { session, .. },
+            Request::Brain {
+                call: forge_core::ipc_brain::BrainCall::Keep { id },
+            },
+        ) => {
+            let (me, id) = (*session, *id);
+            blocking(&shared.store, move |s| {
+                crate::brain_wire::card_notes(s, me, id)
+            })
+            .await
+            .map_err(|err| internal(&err))?
+            .ok_or_else(|| {
+                nothing_asked(
+                    SurfaceErrorCode::NotFound,
+                    format!("there is no lesson #{}", id.0),
+                    "forge_read(\"brain\") lists them".to_owned(),
+                )
+            })?
+        }
         (Caller::Agent { .. }, _) if grant.ask && approval::sets_forge_up(spec.id) => {
             ACTOR
                 .scope(
@@ -2352,6 +2418,16 @@ async fn act_outcome(
             && let Some(found) = &ctx.session
             && !is_his(shared, found.row.session.id).await?
         {
+            rule = None;
+        }
+        // A program the user can write over keeps its name whatever it becomes, so only the
+        // person says yes to it, also under Full control.
+        if matches!(
+            &typed,
+            Request::Pc {
+                call: forge_core::ipc_pc::PcCall::Use { seen: Some(seen), .. },
+            } if seen.loose
+        ) {
             rule = None;
         }
         let print = match &caller {

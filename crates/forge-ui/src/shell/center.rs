@@ -422,6 +422,8 @@ impl Shell {
             now: now_ms(),
         });
         let mut focus_requests = Vec::new();
+        let mut lesson_calls = Vec::new();
+        let mut skill_asks = Vec::new();
         if let Some(session_ui) = self.state.session_ui.get_mut(&session_id) {
             session_ui.model.set_project_root(project_root.as_deref());
             if session_ui.model.blocks().is_empty() {
@@ -459,11 +461,15 @@ impl Shell {
                                 head: Some(head),
                             });
                         }
+                        TranscriptAction::Lesson(call) => lesson_calls.push(call),
+                        TranscriptAction::TurnOnSkills(gaps) => skill_asks.push(gaps),
                     }
                 }
             }
         }
         self.apply_heads_actions(focus_requests);
+        self.state.lesson_calls.extend(lesson_calls);
+        self.state.skill_calls.asks.extend(skill_asks);
         for action in resend {
             self.resend_action(session_id, action);
         }

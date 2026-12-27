@@ -1441,15 +1441,24 @@ impl State {
         self.asked = true;
         self.sample = true;
         self.version = Some(VersionView {
-            version: "0.1.0".to_owned(),
+            version: env!("CARGO_PKG_VERSION").to_owned(),
             build: Some("1a2b3c4".to_owned()),
             protocol: forge_core::ipc::PROTOCOL_VERSION,
             schema: 13,
             data_dir: PathBuf::from("D:\\Forge\\data"),
         });
+        let patch = env!("CARGO_PKG_VERSION_PATCH")
+            .parse::<u32>()
+            .unwrap_or_default();
+        let next = format!(
+            "{}.{}.{}",
+            env!("CARGO_PKG_VERSION_MAJOR"),
+            env!("CARGO_PKG_VERSION_MINOR"),
+            patch + 1
+        );
         let result = ResultView::Available {
-            version: "0.1.1".to_owned(),
-            name: "Forge 0.1.1".to_owned(),
+            name: format!("Forge {next}"),
+            version: next,
             notes: "Planner cards follow a hand-off.\nCode index: faster first sync.\nFix: the terminal kept a closed tab's size.".to_owned(),
             notes_untrusted: String::new(),
             page: RELEASES_PAGE.to_owned(),

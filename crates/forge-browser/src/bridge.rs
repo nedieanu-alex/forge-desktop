@@ -32,20 +32,20 @@ const RECORDS_PER_SECOND: u32 = 300;
 
 pub type PageResult<'a, T> = BoxFuture<'a, Result<T, String>>;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PageInfo {
     pub id: String,
     pub url: String,
     pub title: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum World {
     Page,
     Forge,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Area {
     pub x: f64,
     pub y: f64,
@@ -53,13 +53,13 @@ pub struct Area {
     pub height: f64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ShotFormat {
     Png,
     Jpeg { quality: u8 },
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct History {
     pub current: usize,
     pub entries: Vec<(String, String)>,
@@ -86,7 +86,7 @@ pub trait Pages: Send + Sync + 'static {
     ) -> PageResult<'_, ()>;
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PageEvent {
     Started { url: String },
     Status { url: String, status: u16 },

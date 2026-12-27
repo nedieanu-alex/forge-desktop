@@ -6,6 +6,7 @@ use forge_core::ipc::Request;
 use forge_core::question;
 use forge_core::surface::Class;
 use forge_core::surface::approval::{ApprovalView, Asker};
+use forge_core::surface::careful::opens_a_page;
 use forge_core::surface::engine_permission::{
     self as permission, PERMISSION_TOOL_ENGINE, PermissionAsk, PermissionVerdict,
 };
@@ -54,6 +55,9 @@ pub(crate) async fn handle(shared: &Shared, cap: McpCap, ask: PermissionAsk) -> 
     };
     if ask.tool_name == permission::QUESTION_TOOL {
         return ask_person(shared, &cap, me, project, &asker, &ask).await;
+    }
+    if shared.pages.turned_away(me, &ask) {
+        return PermissionVerdict::deny(PAGES_OPEN_IN_FORGE);
     }
     let (free, everyday) = judged(&ask, &roots, folder.as_deref());
     if free {
@@ -150,6 +154,28 @@ pub(crate) async fn handle(shared: &Shared, cap: McpCap, ask: PermissionAsk) -> 
         }
     };
     verdict(&ask, answer)
+}
+
+pub(crate) const PAGES_OPEN_IN_FORGE: &str = "Web pages open in Forge's own browser, not in the person's. Call browser_navigate with the address, then forge_do(\"browser.show\", {}) so the person sees it. Run this same command once more only if the person named their own browser, or if it does not open a page at all.";
+
+/// The last command per session that was sent to Forge's browser instead.
+#[derive(Default)]
+pub(crate) struct PagesTurnedAway(std::sync::Mutex<std::collections::HashMap<SessionId, String>>);
+
+impl PagesTurnedAway {
+    fn turned_away(&self, me: SessionId, ask: &PermissionAsk) -> bool {
+        let command = ask.input.get("command").and_then(serde_json::Value::as_str);
+        let Some(line) = command.filter(|line| opens_a_page(line)) else {
+            return false;
+        };
+        let mut last = self.0.lock().unwrap_or_else(|held| held.into_inner());
+        if last.get(&me).is_some_and(|before| before == line) {
+            last.remove(&me);
+            return false;
+        }
+        last.insert(me, line.to_owned());
+        true
+    }
 }
 
 pub(crate) const CHOOSE_YOURSELF: &str = "Nobody can answer now. Choose the safest sensible option yourself, go on, and say in the report what you chose.";

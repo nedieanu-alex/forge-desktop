@@ -139,7 +139,9 @@ pub const EVIDENCE_TOOL_KEYS: [&str; 6] = [
 pub const PAIR_CHOICES: &[&str] = &["none", "opus-codex", "opus-sonnet", "opus-opencode"];
 pub const GRANT_CHOICES: &[&str] = &["none", "read", "write"];
 pub const BUILTIN_THEMES: &[&str] = &["Forge Dark", "Forge Light"];
-pub const BUILTIN_ICON_THEMES: &[&str] = &["none"];
+pub const ICONS_FORGE: &str = "forge";
+pub const ICONS_NONE: &str = "none";
+pub const BUILTIN_ICON_THEMES: &[&str] = &[ICONS_FORGE, ICONS_NONE];
 pub const ASSISTANT_PERMISSION_CHOICES: &[&str] =
     &[ASSISTANT_ASKS, ASSISTANT_CAREFUL, ASSISTANT_FULL];
 pub const DENSITY_CHOICES: &[&str] = &["compact", "comfortable"];
@@ -256,12 +258,12 @@ pub static SETTINGS: [SettingSpec; 55] = [
     ),
     app_spec(
         APPEARANCE_ICONS,
-        "the file icon set; none keeps Forge's own icons",
+        "the file icon set: forge (built in, coloured from the theme), none (no icons) or an imported set",
         SettingKind::Named {
             max_len: 128,
             list: NamedList::IconThemes,
         },
-        SettingDefault::Text("none"),
+        SettingDefault::Text(ICONS_FORGE),
         true,
     ),
     app_spec(
@@ -597,7 +599,11 @@ pub static SETTINGS: [SettingSpec; 55] = [
     ),
     security_spec(
         PC_CONTROL,
-        "your chats may ask to read and press in one open Windows app at a time",
+        if cfg!(windows) {
+            "your chats may ask to read and press in one open Windows app at a time"
+        } else {
+            "your chats may ask to read and press in one open app at a time"
+        },
         SettingKind::Flag,
         SettingDefault::Flag(false),
     ),

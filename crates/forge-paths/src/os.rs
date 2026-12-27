@@ -2,7 +2,7 @@
 //!
 //! This is the only module in the workspace that allows `unsafe`. Reason: `AttachConsole`,
 //! `GetStdHandle`, `SetStdHandle`, `SetHandleInformation`, `GetConsoleWindow`, `IsWindowVisible`
-//! and `CreateFileW` have no safe `std` equivalent. Every unsafe block is one FFI call with
+//! `ShellExecuteW` and `CreateFileW` have no safe `std` equivalent. Every unsafe block is one FFI call with
 //! no pointer kept past the call. Each function has a `cfg(not(windows))` twin.
 #![allow(unsafe_code)]
 
@@ -426,6 +426,41 @@ fn system_root() -> PathBuf {
 #[cfg(windows)]
 pub fn explorer_program() -> PathBuf {
     system_root().join("explorer.exe")
+}
+
+/// Open a web page in the person's own browser. The caller has checked that it is one.
+#[cfg(windows)]
+pub fn open_web_page(url: &str) -> io::Result<()> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
+    let (verb, url) = (wide("open"), wide(url));
+    // SAFETY: both strings end in a zero and live past the call; the other pointers may be null.
+    let code = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            url.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if code as usize > 32 {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "Windows answered {}",
+            code as usize
+        )))
+    }
+}
+
+/// Open a web page in the person's own browser. The caller has checked that it is one.
+#[cfg(not(windows))]
+pub fn open_web_page(url: &str) -> io::Result<()> {
+    open_in_file_manager(Path::new(url))
 }
 
 /// Open one folder in the operating system's file manager and return immediately.
@@ -914,10 +949,12 @@ pub fn local_app_data_dir() -> io::Result<PathBuf> {
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "per-user application-data lookup is implemented only on Windows and macOS",
-        ))
+        crate::xdg::data_home().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "the current user has no home folder",
+            )
+        })
     }
 }
 
@@ -955,7 +992,14 @@ pub fn webview2_version() -> Option<String> {
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        None
+        [
+            "/usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0",
+            "/usr/lib64/libwebkit2gtk-4.1.so.0",
+            "/usr/lib/libwebkit2gtk-4.1.so.0",
+        ]
+        .iter()
+        .any(|library| Path::new(library).exists())
+        .then(|| "system WebKitGTK".to_owned())
     }
 }
 
@@ -1125,6 +1169,8 @@ fn tool_folders() -> Vec<PathBuf> {
                 ".cargo/bin",
                 ".deno/bin",
                 ".volta/bin",
+                ".asdf/shims",
+                ".local/share/mise/shims",
             ] {
                 folders.push(home.join(tail));
             }
@@ -1133,16 +1179,28 @@ fn tool_folders() -> Vec<PathBuf> {
     folders
 }
 
-#[cfg(target_os = "macos")]
+/// A program started from a Dock or an application menu has not run the user's shell start files,
+/// which is where nvm, fnm and the other tool managers add their folders.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn adopt_login_shell_path() -> bool {
     let current = std::env::var_os("PATH").unwrap_or_default();
+    #[cfg(target_os = "macos")]
     if !is_finder_path(&current) {
         return false;
     }
-    let shell = login_shell_path(Duration::from_secs(5)).unwrap_or_default();
-    let full = compose_search_path(&shell, &[current.clone()], &tool_folders(), &|dir| {
-        dir.is_dir()
-    });
+    let shell = std::env::var_os("SHELL")
+        .map(PathBuf::from)
+        .filter(|shell| shell.is_absolute() && shell.is_file())
+        .unwrap_or_else(|| PathBuf::from(FALLBACK_SHELL));
+    let found = shell_paths(&shell, &[], Duration::from_secs(5));
+    let (first, rest) = found
+        .split_first()
+        .map_or_else(Default::default, |(first, rest)| {
+            (first.clone(), rest.to_vec())
+        });
+    let mut extra = rest;
+    extra.push(current.clone());
+    let full = compose_search_path(&first, &extra, &tool_folders(), &|dir| dir.is_dir());
     if full == current {
         return false;
     }
@@ -1151,12 +1209,106 @@ pub fn adopt_login_shell_path() -> bool {
     true
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn adopt_login_shell_path() -> bool {
     false
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
+const FALLBACK_SHELL: &str = "/bin/zsh";
+#[cfg(target_os = "linux")]
+const FALLBACK_SHELL: &str = "/bin/bash";
+
+/// What the shell's `PATH` is for a login, and on Linux also for a new terminal: terminals there
+/// start bash without `-l`, and a `.bash_profile` need not read `.bashrc`.
+#[cfg(unix)]
+fn shell_paths(shell: &Path, envs: &[(&str, &OsStr)], limit: Duration) -> Vec<OsString> {
+    let mut ways: Vec<&[&str]> = vec![&["-i", "-l", "-c"]];
+    if cfg!(target_os = "linux") && shell.file_name().is_some_and(|name| name == "bash") {
+        ways.push(&["-i", "-c"]);
+    }
+    ways.into_iter()
+        .filter_map(|flags| ask_shell_path(shell, flags, envs, limit))
+        .collect()
+}
+
+#[cfg(unix)]
+fn ask_shell_path(
+    shell: &Path,
+    flags: &[&str],
+    envs: &[(&str, &OsStr)],
+    limit: Duration,
+) -> Option<OsString> {
+    use std::io::Read as _;
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::process::CommandExt as _;
+    const KEPT: usize = 256 * 1024;
+
+    let mut command = Command::new(shell);
+    command
+        .args(flags)
+        .arg(format!(
+            "/usr/bin/printf '\\n{SHELL_PATH_MARK}=%s\\n' \"$PATH\""
+        ))
+        .envs(envs.iter().copied())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if let Some(home) = home_dir() {
+        command.current_dir(home);
+    }
+    // A session of its own: an interactive shell with a terminal it may not use stops itself.
+    // SAFETY: `setsid` is async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let mut child = command.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    // A start file can leave a job behind that keeps the pipe open, so reading must never wait.
+    // SAFETY: the descriptor belongs to `stdout`, which outlives both calls.
+    unsafe {
+        let fd = stdout.as_raw_fd();
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags == -1 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) == -1 {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+    }
+    let deadline = std::time::Instant::now() + limit;
+    let mut output = Vec::new();
+    let mut chunk = [0; 4096];
+    loop {
+        let ended = !matches!(child.try_wait(), Ok(None));
+        while std::time::Instant::now() < deadline {
+            match stdout.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(count) => {
+                    output.extend_from_slice(&chunk[..count]);
+                    let over = output.len().saturating_sub(KEPT);
+                    output.drain(..over);
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        if ended || std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if let Ok(group) = i32::try_from(child.id()) {
+        // SAFETY: the group is the one the child made above.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
+    let _ = child.wait();
+    parse_shell_path(&String::from_utf8_lossy(&output))
+}
+
+#[cfg(any(unix, test))]
 const SHELL_PATH_MARK: &str = "__forge_path__";
 
 #[cfg(any(target_os = "macos", test))]
@@ -1167,7 +1319,7 @@ fn is_finder_path(path: &OsStr) -> bool {
         .all(|dir| dir.is_empty() || SYSTEM.contains(&dir))
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(unix, test))]
 fn parse_shell_path(output: &str) -> Option<OsString> {
     let (_, rest) = output.rsplit_once(&format!("{SHELL_PATH_MARK}="))?;
     let path = rest.lines().next()?.trim();
@@ -1176,50 +1328,78 @@ fn parse_shell_path(output: &str) -> Option<OsString> {
         .then(|| OsString::from(path))
 }
 
-#[cfg(target_os = "macos")]
-fn login_shell_path(limit: Duration) -> Option<OsString> {
+/// Calls `ended` once when the system asks this process to end: `SIGTERM`, `SIGHUP` (logout) or
+/// `SIGINT`. The same signal a second time ends the process at once. A signal the parent told us
+/// to ignore stays ignored. Windows has no signals and reports `false`.
+pub fn on_end_signal(ended: impl FnOnce() + Send + 'static) -> bool {
+    #[cfg(unix)]
+    {
+        signals::watch(Box::new(ended))
+    }
+    #[cfg(not(unix))]
+    {
+        drop(ended);
+        false
+    }
+}
+
+#[cfg(unix)]
+mod signals {
+    #![allow(unsafe_code)]
+
+    use std::fs::File;
     use std::io::Read as _;
-    use std::os::unix::process::CommandExt as _;
-    let shell = std::env::var_os("SHELL")
-        .map(PathBuf::from)
-        .filter(|shell| shell.is_absolute() && shell.is_file())
-        .unwrap_or_else(|| PathBuf::from("/bin/zsh"));
-    let mut child = Command::new(shell)
-        .args(["-i", "-l", "-c"])
-        .arg(format!(
-            "/usr/bin/printf '\\n{SHELL_PATH_MARK}=%s\\n' \"$PATH\""
-        ))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
-    let deadline = std::time::Instant::now() + limit;
-    let finished = loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break true,
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            _ => break false,
+    use std::os::fd::FromRawFd as _;
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    static WRITE: AtomicI32 = AtomicI32::new(-1);
+
+    extern "C" fn note(_signal: libc::c_int) {
+        let byte = 1_u8;
+        // SAFETY: `write` is async-signal-safe and the descriptor stays open for good.
+        unsafe { libc::write(WRITE.load(Ordering::SeqCst), (&raw const byte).cast(), 1) };
+    }
+
+    pub(super) fn watch(ended: Box<dyn FnOnce() + Send>) -> bool {
+        let mut ends = [0; 2];
+        // SAFETY: `ends` has room for the two descriptors, which this function then owns.
+        if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
+            return false;
         }
-    };
-    if let Ok(group) = i32::try_from(child.id()) {
-        unsafe { libc::kill(-group, libc::SIGKILL) };
+        for end in ends {
+            // SAFETY: a descriptor made just above.
+            unsafe { libc::fcntl(end, libc::F_SETFD, libc::FD_CLOEXEC) };
+        }
+        // SAFETY: the read end has no other owner.
+        let mut read = unsafe { File::from_raw_fd(ends[0]) };
+        WRITE.store(ends[1], Ordering::SeqCst);
+        let waiting = std::thread::Builder::new()
+            .name("forge-end-signal".into())
+            .spawn(move || {
+                if read.read_exact(&mut [0]).is_ok() {
+                    ended();
+                }
+            });
+        if waiting.is_err() {
+            return false;
+        }
+        for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+            // SAFETY: zeroed is a valid `sigaction`; the handler only calls `write`.
+            unsafe {
+                let mut before: libc::sigaction = std::mem::zeroed();
+                libc::sigaction(signal, std::ptr::null(), &mut before);
+                if before.sa_sigaction == libc::SIG_IGN {
+                    continue;
+                }
+                let mut action: libc::sigaction = std::mem::zeroed();
+                action.sa_sigaction = note as *const () as libc::sighandler_t;
+                action.sa_flags = libc::SA_RESTART | libc::SA_RESETHAND;
+                libc::sigemptyset(&mut action.sa_mask);
+                libc::sigaction(signal, &action, std::ptr::null_mut());
+            }
+        }
+        true
     }
-    let _ = child.wait();
-    if !finished {
-        return None;
-    }
-    let mut output = Vec::new();
-    stdout
-        .by_ref()
-        .take(256 * 1024)
-        .read_to_end(&mut output)
-        .ok()?;
-    parse_shell_path(&String::from_utf8_lossy(&output))
 }
 
 pub fn cli_search_path() -> OsString {
@@ -1246,11 +1426,7 @@ pub fn move_to_trash(path: &Path) -> io::Result<()> {
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        let _ = path;
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "this system has no trash Forge can use",
-        ))
+        crate::xdg::move_to_trash(path)
     }
 }
 
@@ -2514,6 +2690,7 @@ mod unixtree {
     use std::ffi::OsStr;
     use std::fs::File;
     use std::io;
+    #[cfg(target_os = "macos")]
     use std::mem::size_of;
     use std::os::fd::OwnedFd;
     use std::os::unix::ffi::OsStrExt;

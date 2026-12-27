@@ -191,6 +191,60 @@ pub fn move_data_dialog(ui: &mut Ui, theme: &Theme, from: &str, to: &str) -> Dia
     )
 }
 
+pub fn delete_lesson_dialog(ui: &mut Ui, theme: &Theme, body: &str) -> DialogChoice {
+    crate::settings::kit::holds_escape(ui.ctx());
+    confirm_dialog(
+        ui,
+        theme,
+        ConfirmCopy {
+            id: "brain_delete_dialog",
+            agent_id: "brain.delete.confirm",
+            cancel_agent_id: "brain.delete.cancel",
+            title: "Delete this line?",
+            body,
+            confirm_label: "Delete",
+        },
+    )
+}
+
+pub fn forget_dialog(ui: &mut Ui, theme: &Theme, body: &str) -> DialogChoice {
+    crate::settings::kit::holds_escape(ui.ctx());
+    confirm_dialog(
+        ui,
+        theme,
+        ConfirmCopy {
+            id: "brain_forget_dialog",
+            agent_id: "brain.forget.confirm",
+            cancel_agent_id: "brain.forget.cancel",
+            title: "Forget everything?",
+            body,
+            confirm_label: "Forget everything",
+        },
+    )
+}
+
+/// Removing a pair or an agent from Settings.
+pub fn team_dialog(
+    ui: &mut Ui,
+    theme: &Theme,
+    title: &str,
+    body: &str,
+    verb: &str,
+) -> DialogChoice {
+    confirm_dialog(
+        ui,
+        theme,
+        ConfirmCopy {
+            id: "team_dialog",
+            agent_id: "team.confirm",
+            cancel_agent_id: "team.confirm.cancel",
+            title,
+            body,
+            confirm_label: verb,
+        },
+    )
+}
+
 pub fn action_dialog(
     ui: &mut Ui,
     theme: &Theme,
@@ -661,6 +715,33 @@ fn dialog_card(
     buttons: impl FnOnce(&mut Ui),
 ) {
     let c = theme.colors;
+    let margin = theme.space.s18 as i8;
+    modal(ui, theme, id, width, margin, |ui| {
+        ui.label(
+            RichText::new(title)
+                .font(font_semibold(theme.text.base))
+                .color(c.text),
+        );
+        ui.add_space(theme.space.s8);
+        body(ui);
+        ui.add_space(theme.space.s16);
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), buttons);
+        });
+    });
+}
+
+/// A card in the middle of the window over a dimmed one that takes no input.
+#[allow(deprecated)]
+pub fn modal(
+    ui: &mut Ui,
+    theme: &Theme,
+    id: &str,
+    width: f32,
+    margin: i8,
+    add: impl FnOnce(&mut Ui),
+) {
+    let c = theme.colors;
     let screen = ui.ctx().input(|i| i.viewport_rect());
     crate::kit::popup_area(egui::Id::new((id, "dim")))
         .sense(Sense::hover())
@@ -678,20 +759,10 @@ fn dialog_card(
                 .stroke(Stroke::new(1.0, c.border_strong))
                 .corner_radius(CornerRadius::same(theme.radii.r12))
                 .shadow(ui.visuals().popup_shadow)
-                .inner_margin(Margin::same(theme.space.s18 as i8))
+                .inner_margin(Margin::same(margin))
                 .show(ui, |ui| {
                     ui.set_width(width);
-                    ui.label(
-                        RichText::new(title)
-                            .font(font_semibold(theme.text.base))
-                            .color(c.text),
-                    );
-                    ui.add_space(theme.space.s8);
-                    body(ui);
-                    ui.add_space(theme.space.s16);
-                    ui.horizontal(|ui| {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), buttons);
-                    });
+                    add(ui);
                 });
         });
 }

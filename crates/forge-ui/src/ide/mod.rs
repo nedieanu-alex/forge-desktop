@@ -412,6 +412,7 @@ impl IdeLayout {
         if sample_mode {
             if root_changed || !self.sample_loaded {
                 self.explorer.load_sample();
+                self.file_icons.use_forge();
                 self.scm.load_sample();
                 self.sample_loaded = true;
                 if let Some(file) = self.explorer.selected_file().map(Path::to_path_buf) {

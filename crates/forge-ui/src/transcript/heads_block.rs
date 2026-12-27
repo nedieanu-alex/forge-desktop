@@ -114,7 +114,7 @@ fn row_label(head: &HeadUi) -> String {
     format!(
         "{}, {}, {}: {}",
         head_display_name(&head.row),
-        head.row.role.as_str(),
+        head.role_word(),
         head.state_word(),
         head.task()
     )
@@ -267,7 +267,7 @@ fn paint_head_row(ui: &Ui, theme: &Theme, head: &HeadUi, row: Rect, now: i64) {
     );
     let dimmed = !head.is_open() || head.row.merged;
     let mut left = row.left() + pad + side + theme.space.s8;
-    let role = head.row.role.as_str();
+    let role = head.role_word();
     let chip_width = role_chip_width(painter, theme, role);
     paint_role_chip(painter, theme, pos2(left, centre_y), role, c.panel);
     left += chip_width + theme.space.s8;

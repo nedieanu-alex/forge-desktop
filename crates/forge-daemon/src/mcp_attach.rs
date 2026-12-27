@@ -14,7 +14,7 @@ use forge_paths::DataDir;
 use forge_store::{McpServerRecord, Store, StoreError};
 
 use crate::hub::blocking;
-use crate::library_wire::{find_role, packs_on, role_dirs};
+use crate::library_wire::{any_pack, find_role, packs_on, role_dirs};
 use crate::mcp_wire::{agent_written, has_vault_env, stored_test};
 use crate::server::Shared;
 
@@ -63,7 +63,7 @@ fn attached(
         .map(|row| row.root);
     let head = store.head_by_session(session)?;
     let packs = match &head {
-        Some(_) => packs_on(&store.settings_rows(project)?, project),
+        Some(_) => any_pack(&packs_on(&store.settings_rows(project)?, project)),
         None => Vec::new(),
     };
     if (is_head || head.is_some())

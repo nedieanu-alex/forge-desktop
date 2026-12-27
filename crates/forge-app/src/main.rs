@@ -15,11 +15,14 @@ mod gallery;
 mod gpu_start;
 mod index_cli;
 mod link_stop;
+#[cfg(target_os = "linux")]
+mod linux;
 mod logging;
 #[cfg(target_os = "macos")]
 mod mac_pages;
 mod mcp_proxy;
 mod mcp_serve;
+mod open_links;
 mod perf;
 mod screenshot;
 #[cfg(feature = "dev-ui-drive")]
@@ -29,6 +32,8 @@ mod workspace_files;
 
 use std::ffi::OsStr;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use anyhow::Context as _;
@@ -54,8 +59,27 @@ fn window_icon() -> anyhow::Result<egui::IconData> {
     })
 }
 
+#[cfg(target_os = "linux")]
+use linux::dialog as rfd;
+
+/// How long a clean end may take before the process goes anyway: at logout the system does not
+/// wait long, and it must not count as a crash.
+const END_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Ends this process cleanly when the system signals it. `close` asks it to finish.
+fn end_on_signal(data: DataDir, kind: &'static str, close: impl FnOnce() + Send + 'static) {
+    forge_paths::os::on_end_signal(move || {
+        tracing::info!(kind, "asked to end by a signal");
+        crash::clean_exit(&data, kind);
+        close();
+        std::thread::sleep(END_LIMIT);
+        std::process::exit(0);
+    });
+}
+
 struct ForgeApp {
     shell: Shell,
+    ending: Arc<AtomicBool>,
     started: Instant,
     frames: u32,
     shown: (f64, Instant),
@@ -63,6 +87,7 @@ struct ForgeApp {
     gallery: Option<gallery::Gallery>,
     picker: Option<std::sync::mpsc::Receiver<PickerResult>>,
     seo_report: Option<(String, String)>,
+    brain_export: Option<(String, String)>,
     perf: perf::PerfMeter,
     webviews: webviews::WebViews,
     canvas: canvas_view::CanvasHost,
@@ -83,6 +108,7 @@ enum PickerResult {
     DataMoveDest(Option<std::path::PathBuf>),
     SkillFolder(Option<std::path::PathBuf>),
     SeoReport(Option<std::path::PathBuf>),
+    BrainExport(Option<std::path::PathBuf>),
     VoiceFolder(Option<std::path::PathBuf>),
 }
 
@@ -110,6 +136,7 @@ enum PickerKind {
     DataMoveDest,
     SkillFolder,
     SeoReport,
+    BrainExport,
     VoiceFolder,
 }
 
@@ -141,7 +168,7 @@ fn spawn_picker(
         .spawn(move || {
             let picked = match kind {
                 PickerKind::AttachFile => dialog.pick_file(),
-                PickerKind::SeoReport => dialog.save_file(),
+                PickerKind::SeoReport | PickerKind::BrainExport => dialog.save_file(),
                 _ => dialog.pick_folder(),
             };
             // rfd reports a failed dialog the same way as a cancel, so log both plainly.
@@ -156,6 +183,7 @@ fn spawn_picker(
                 PickerKind::DataMoveDest => PickerResult::DataMoveDest(picked),
                 PickerKind::SkillFolder => PickerResult::SkillFolder(picked),
                 PickerKind::SeoReport => PickerResult::SeoReport(picked),
+                PickerKind::BrainExport => PickerResult::BrainExport(picked),
                 PickerKind::VoiceFolder => PickerResult::VoiceFolder(picked),
             };
             let _ = tx.send(result);
@@ -172,6 +200,15 @@ impl ForgeApp {
         let asked = taken.is_some();
         if asked {
             self.seo_report = taken;
+        }
+        asked
+    }
+
+    fn take_brain_export(&mut self, ctx: &egui::Context) -> bool {
+        let taken = forge_ui::brain::take_export_save(ctx);
+        let asked = taken.is_some();
+        if asked {
+            self.brain_export = taken;
         }
         asked
     }
@@ -207,7 +244,6 @@ impl ForgeApp {
         }
         self.native_state = state;
         self.shell.set_browser_native_state(covered, problem);
-        webviews::open_requested_download(ctx);
     }
 }
 
@@ -269,6 +305,10 @@ impl eframe::App for ForgeApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if self.ending.swap(false, Ordering::SeqCst) {
+            self.shell.end_now();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         self.open_webviews(frame);
         if ctx.input(|input| input.viewport().visible()) == Some(false) {
             let (time, at) = self.shown;
@@ -308,6 +348,7 @@ impl eframe::App for ForgeApp {
         self.shell.show(ui);
         self.sync_webviews(ui);
         self.sync_canvas_view(ui, frame);
+        open_links::open_requested(ui.ctx());
         // Native pickers never run on the UI thread: kicks and results go through channels.
         let requests = [
             (
@@ -325,6 +366,7 @@ impl eframe::App for ForgeApp {
                 PickerKind::SkillFolder,
             ),
             (self.take_seo_report(ui.ctx()), PickerKind::SeoReport),
+            (self.take_brain_export(ui.ctx()), PickerKind::BrainExport),
             (
                 self.shell.take_voice_folder_click(),
                 PickerKind::VoiceFolder,
@@ -347,6 +389,7 @@ impl eframe::App for ForgeApp {
                 | PickerKind::DataMoveDest
                 | PickerKind::SkillFolder
                 | PickerKind::SeoReport
+                | PickerKind::BrainExport
                 | PickerKind::VoiceFolder => None,
             };
             let mut dialog = owned_dialog(frame, start);
@@ -357,6 +400,11 @@ impl eframe::App for ForgeApp {
                 && let Some((name, _)) = &self.seo_report
             {
                 dialog = dialog.set_file_name(name).add_filter("Web page", &["html"]);
+            }
+            if matches!(kind, PickerKind::BrainExport)
+                && let Some((name, _)) = &self.brain_export
+            {
+                dialog = dialog.set_file_name(name).add_filter("Markdown", &["md"]);
             }
             self.picker = Some(spawn_picker(dialog, kind));
         }
@@ -388,6 +436,15 @@ impl eframe::App for ForgeApp {
                     self.picker = None;
                     ui.ctx().request_repaint();
                 }
+                Ok(PickerResult::BrainExport(Some(path))) => {
+                    if let Some((_, text)) = self.brain_export.take()
+                        && let Err(error) = std::fs::write(&path, text)
+                    {
+                        self.shell.brain_export_failed(&error.to_string());
+                    }
+                    self.picker = None;
+                    ui.ctx().request_repaint();
+                }
                 Ok(PickerResult::DataMoveDest(Some(dest))) => {
                     forge_ui::settings::general::set_data_move_dest(ui.ctx(), dest);
                     self.picker = None;
@@ -409,6 +466,7 @@ impl eframe::App for ForgeApp {
                 | Ok(PickerResult::DataMoveDest(None))
                 | Ok(PickerResult::SkillFolder(None))
                 | Ok(PickerResult::SeoReport(None))
+                | Ok(PickerResult::BrainExport(None))
                 | Ok(PickerResult::VoiceFolder(None)) => {
                     self.picker = None;
                 }
@@ -668,6 +726,9 @@ fn viewport_builder(screenshot_run: bool) -> egui::ViewportBuilder {
     } else {
         viewport
     };
+    // The name the desktop entry carries, so docks and task switchers show Forge's icon.
+    #[cfg(target_os = "linux")]
+    let viewport = viewport.with_app_id("forge");
     #[cfg(target_os = "macos")]
     let viewport = viewport
         .with_fullsize_content_view(true)
@@ -748,6 +809,12 @@ fn run() -> anyhow::Result<ExitCode> {
         Err(err) => tracing::warn!("starting without a window icon: {err:#}"),
     }
     let options = native_options(viewport, wgpu_options);
+    #[cfg(target_os = "linux")]
+    let options = linux::prefer_x11(options);
+    #[cfg(target_os = "linux")]
+    if let Some(data) = &data {
+        linux::client::set_data_dir(data);
+    }
 
     let frames = cli.effective_exit_after_frames();
     let screenshot = cli
@@ -772,6 +839,7 @@ fn run() -> anyhow::Result<ExitCode> {
         "opening the window"
     );
     let exit_data = data.clone();
+    let signal_data = data.clone();
     let voice_data = data.clone();
     let background = cli.background;
     let data_flag = cli.data_dir.is_some();
@@ -881,8 +949,26 @@ fn run() -> anyhow::Result<ExitCode> {
             if let Some(driver) = &screenshot {
                 driver.attach(&cc.egui_ctx);
             }
+            let ending = Arc::new(AtomicBool::new(false));
+            if let (Some(data), false) = (&signal_data, screenshot_run) {
+                let ending = Arc::clone(&ending);
+                let window = cc.egui_ctx.clone();
+                end_on_signal(data.clone(), "window", move || {
+                    ending.store(true, Ordering::SeqCst);
+                    window.request_repaint();
+                });
+                #[cfg(target_os = "linux")]
+                {
+                    let data = data.clone();
+                    linux::on_display_lost(move || {
+                        tracing::info!("the display server went away");
+                        crash::clean_exit(&data, "window");
+                    });
+                }
+            }
             Ok(Box::new(ForgeApp {
                 shell,
+                ending,
                 started,
                 frames: 0,
                 shown: (0.0, started),
@@ -890,6 +976,7 @@ fn run() -> anyhow::Result<ExitCode> {
                 gallery: gallery.take(),
                 picker: None,
                 seo_report: None,
+                brain_export: None,
                 perf: perf::PerfMeter::default(),
                 webviews: webviews::WebViews::default(),
                 canvas: canvas_view::CanvasHost::default(),
@@ -951,6 +1038,25 @@ fn data_folder_exists(cli: &Cli) -> anyhow::Result<bool> {
 /// prints to the parent console.
 fn run_command(cli: &Cli, command: &Command, level: LevelFilter) -> anyhow::Result<ExitCode> {
     match command {
+        #[cfg(target_os = "linux")]
+        Command::WebHost => {
+            linux::host::run();
+            Ok(ExitCode::SUCCESS)
+        }
+        #[cfg(target_os = "linux")]
+        Command::WebDialog { request } => {
+            let request = serde_json::from_str(request).context("unreadable dialog request")?;
+            match linux::host::dialog(request) {
+                Ok(chosen) => {
+                    println!("{}", chosen.unwrap_or_default());
+                    Ok(ExitCode::SUCCESS)
+                }
+                Err(library) => {
+                    println!("{}", linux::missing_message(&library));
+                    Ok(ExitCode::FAILURE)
+                }
+            }
+        }
         Command::Daemon { stop: false } => {
             // The daemon never attaches to a console: closing a terminal must not kill it.
             let data = headless_data(cli)?;
@@ -958,6 +1064,12 @@ fn run_command(cli: &Cli, command: &Command, level: LevelFilter) -> anyhow::Resu
             let _log = logging::init(Some(&data), level, "daemon")?;
             tracing::debug!(path_from_shell, "search path ready");
             crash::install(&data, "daemon");
+            let stopping = data.clone();
+            end_on_signal(data.clone(), "daemon", move || {
+                if let Err(error) = daemon_link::stop_daemon(&stopping) {
+                    tracing::warn!(%error, "the daemon did not stop when asked to end");
+                }
+            });
             let code = daemon_link::run_daemon(&data);
             crash::clean_exit(&data, "daemon");
             code
@@ -999,6 +1111,7 @@ fn run_command(cli: &Cli, command: &Command, level: LevelFilter) -> anyhow::Resu
             let _log = logging::init(Some(&data), level, "mcp-serve")?;
             let scope = mcp_serve::parse_tool_groups(tool_groups)?;
             crash::install(&data, "mcp-serve");
+            end_on_signal(data.clone(), "mcp-serve", || std::process::exit(0));
             let code = mcp_serve::run_mcp_serve(&data, cap, scope, *max_wait_s);
             crash::clean_exit(&data, "mcp-serve");
             code
@@ -1007,6 +1120,7 @@ fn run_command(cli: &Cli, command: &Command, level: LevelFilter) -> anyhow::Resu
             let data = headless_data(cli)?;
             let _log = logging::init(Some(&data), level, "mcp-proxy")?;
             crash::install(&data, "mcp-proxy");
+            end_on_signal(data.clone(), "mcp-proxy", || std::process::exit(0));
             let code = mcp_proxy::run_mcp_proxy(&data, cap, server);
             crash::clean_exit(&data, "mcp-proxy");
             code

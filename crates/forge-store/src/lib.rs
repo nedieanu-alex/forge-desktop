@@ -1,5 +1,6 @@
 //! Storage behind a `Store` trait; v1 is SQLite (WAL, migrations).
 
+mod brain;
 pub mod migrate;
 pub mod sqlite;
 
@@ -11,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use forge_core::acp::AgentId;
 use forge_core::agent::{SessionPatch, SessionRow, StartTurn, TurnCompletion, TurnId, TurnRow};
+use forge_core::brain::{BrainScope, Change, Lesson, LessonId, Outcome};
 use forge_core::engine::{EngineKind, ResumeToken, TurnEnd};
 use forge_core::hydra::{HeadId, HeadPatch, HeadRecord, NewHead, NewNotice, Notice, NoticeId};
 use forge_core::ipc_activity::ActivityEnd;
@@ -252,6 +254,75 @@ pub trait Store: Send + Sync + 'static {
     ) -> Result<bool, StoreError> {
         let _ = (session, was, brief);
         Err(unsupported())
+    }
+    fn brain_lesson(&self, id: LessonId) -> Result<Option<Lesson>, StoreError> {
+        let _ = id;
+        Ok(None)
+    }
+    /// Oldest first.
+    fn brain_lessons(&self, scope: BrainScope) -> Result<Vec<Lesson>, StoreError> {
+        let _ = scope;
+        Ok(Vec::new())
+    }
+    /// The id the new lesson got; the one in `lesson` is ignored.
+    fn brain_insert(&self, lesson: &Lesson) -> Result<LessonId, StoreError> {
+        let _ = lesson;
+        Err(unsupported())
+    }
+    /// Set the lesson's count of wrong reports back to none.
+    fn brain_forgive(&self, id: LessonId) -> Result<(), StoreError> {
+        let _ = id;
+        Err(unsupported())
+    }
+    /// Everything but the counters.
+    fn brain_update(&self, lesson: &Lesson) -> Result<(), StoreError> {
+        let _ = lesson;
+        Err(unsupported())
+    }
+    fn brain_delete(&self, id: LessonId) -> Result<(), StoreError> {
+        let _ = id;
+        Err(unsupported())
+    }
+    fn brain_log(&self, change: &Change) -> Result<(), StoreError> {
+        let _ = change;
+        Err(unsupported())
+    }
+    /// Newest first.
+    fn brain_changes(&self, scope: BrainScope, limit: usize) -> Result<Vec<Change>, StoreError> {
+        let _ = (scope, limit);
+        Ok(Vec::new())
+    }
+    fn brain_give(
+        &self,
+        session: SessionId,
+        turn: u32,
+        ids: &[LessonId],
+        at_ms: UnixMs,
+    ) -> Result<(), StoreError> {
+        let _ = (session, turn, ids, at_ms);
+        Err(unsupported())
+    }
+    /// What this session was given in turn `from` and after.
+    fn brain_given(&self, session: SessionId, from: u32) -> Result<Vec<LessonId>, StoreError> {
+        let _ = (session, from);
+        Ok(Vec::new())
+    }
+    /// `None` when the lesson is gone or this turn already reported it.
+    fn brain_report(
+        &self,
+        id: LessonId,
+        session: SessionId,
+        turn: u32,
+        outcome: Outcome,
+        at_ms: UnixMs,
+    ) -> Result<Option<Lesson>, StoreError> {
+        let _ = (id, session, turn, outcome, at_ms);
+        Err(unsupported())
+    }
+    /// Times given and times helped since `since`.
+    fn brain_totals(&self, scope: BrainScope, since: UnixMs) -> Result<(u32, u32), StoreError> {
+        let _ = (scope, since);
+        Ok((0, 0))
     }
     fn put_verify_run(&self, run: &VerifyRunRecord) -> Result<i64, StoreError> {
         let _ = run;

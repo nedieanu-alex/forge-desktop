@@ -839,6 +839,16 @@ impl Client {
         }
     }
 
+    pub async fn brain(
+        &self,
+        call: forge_core::ipc_brain::BrainCall,
+    ) -> Result<forge_core::ipc_brain::BrainReply, ClientError> {
+        match self.request(Request::Brain { call }).await? {
+            Reply::Brain { reply } => Ok(reply),
+            other => unexpected(other),
+        }
+    }
+
     pub async fn read(
         &self,
         cap: Option<McpCap>,

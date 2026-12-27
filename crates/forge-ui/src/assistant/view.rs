@@ -460,7 +460,12 @@ fn shown(
         .filter(|(_, block)| {
             matches!(
                 block,
-                Block::Assistant { .. } | Block::Notice { .. } | Block::PlanCard { .. }
+                Block::Assistant { .. }
+                    | Block::Notice { .. }
+                    | Block::PlanCard { .. }
+                    | Block::LessonsGiven { .. }
+                    | Block::Learned(_)
+                    | Block::SkillsMissing(_)
             )
         })
         .map(|(index, _)| index)

@@ -13,6 +13,7 @@ use forge_core::acp::{AgentId, UserAgent};
 use forge_core::agent::{SessionPatch, StartTurn, TurnId};
 use forge_core::hydra::HeadCall;
 use forge_core::index::IndexCall;
+use forge_core::ipc_brain::BrainCall;
 use forge_core::ipc_editor::EditorCall;
 use forge_core::ipc_evidence::EvidenceCall;
 use forge_core::ipc_health::HealthCall;
@@ -269,6 +270,10 @@ enum LinkCommand {
         id: PortCommandId,
         call: EvidenceCall,
     },
+    Brain {
+        id: PortCommandId,
+        call: BrainCall,
+    },
     Seo {
         id: PortCommandId,
         call: SeoCall,
@@ -354,6 +359,7 @@ impl LinkCommand {
             LinkCommand::Library { .. } => PortOperation::Library,
             LinkCommand::Plugins { .. } => PortOperation::Plugins,
             LinkCommand::Evidence { .. } => PortOperation::Evidence,
+            LinkCommand::Brain { .. } => PortOperation::Brain,
             LinkCommand::Seo { .. } => PortOperation::Seo,
             LinkCommand::Workflow { .. } => PortOperation::Workflow,
             LinkCommand::Remote { .. } => PortOperation::Remote,
@@ -404,6 +410,7 @@ impl LinkCommand {
             | LinkCommand::Library { id, .. }
             | LinkCommand::Plugins { id, .. }
             | LinkCommand::Evidence { id, .. }
+            | LinkCommand::Brain { id, .. }
             | LinkCommand::Seo { id, .. }
             | LinkCommand::Workflow { id, .. }
             | LinkCommand::Remote { id, .. }
@@ -1123,6 +1130,10 @@ impl AgentPort for AgentLink {
         self.issue(|id| LinkCommand::Evidence { id, call })
     }
 
+    fn brain(&mut self, call: BrainCall) -> PortCommandId {
+        self.issue(|id| LinkCommand::Brain { id, call })
+    }
+
     fn seo(&mut self, call: SeoCall) -> PortCommandId {
         self.issue(|id| LinkCommand::Seo { id, call })
     }
@@ -1750,6 +1761,11 @@ async fn run_command(client: Arc<Client>, command: LinkCommand, queue: EventQueu
                 .evidence(call.clone())
                 .await
                 .map(|reply| PortOutcome::Evidence { call, reply })
+                .map_err(|e| e.to_string()),
+            LinkCommand::Brain { call, .. } => client
+                .brain(call.clone())
+                .await
+                .map(|reply| PortOutcome::Brain { call, reply })
                 .map_err(|e| e.to_string()),
             LinkCommand::Seo { call, .. } => client
                 .seo(call.clone())

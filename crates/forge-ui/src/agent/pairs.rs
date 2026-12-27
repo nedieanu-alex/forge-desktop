@@ -5,6 +5,7 @@ use forge_core::engine::EngineKind;
 use forge_core::hydra::{EngineSpec, builtin_recipe};
 use forge_core::ipc::PersonTarget;
 use forge_core::ipc_settings::SettingsView;
+use forge_core::surface::library::PAIR_CHANGED;
 use serde::Deserialize;
 
 use crate::agent::AgentPort;
@@ -94,7 +95,7 @@ impl PairBook {
     }
 
     pub fn on_event(&mut self, kind: &str) {
-        if kind == SETTINGS_CHANGED {
+        if matches!(kind, SETTINGS_CHANGED | PAIR_CHANGED) {
             self.stale = true;
         }
     }

@@ -135,8 +135,11 @@ pub enum ViewCall {
         page: Option<String>,
         query: Option<String>,
     },
+    /// `session` is the agent that asks; its page comes to the front.
     Browser {
         show: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionId>,
     },
     Report(ViewState),
     Read,

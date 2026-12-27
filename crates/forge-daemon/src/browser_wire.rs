@@ -102,6 +102,7 @@ struct ServicesInner {
     views: Arc<ViewHosts>,
     services: AsyncMutex<HashMap<ProjectId, BrowserService>>,
     tabs: Mutex<HashMap<TabId, ProjectId>>,
+    pages: Mutex<HashMap<SessionId, ProjectId>>,
     published_steps: Mutex<HashMap<ProjectId, u64>>,
     event_order: AsyncMutex<()>,
     preview: crate::preview_files::PreviewFiles,
@@ -144,6 +145,7 @@ impl BrowserServices {
                 views: Arc::new(ViewHosts::default()),
                 services: AsyncMutex::new(HashMap::new()),
                 tabs: Mutex::new(HashMap::new()),
+                pages: Mutex::new(HashMap::new()),
                 published_steps: Mutex::new(HashMap::new()),
                 event_order: AsyncMutex::new(()),
                 preview: crate::preview_files::PreviewFiles::new(),
@@ -251,6 +253,9 @@ impl BrowserServices {
     ) -> Result<forge_core::browser::BrowserReply, BrowserError> {
         let service = self.service(project).await?;
         let before = service.view();
+        if let (Caller::Agent { session, .. }, BrowserCall::Navigate { .. }) = (caller, &call) {
+            lock(&self.inner.pages).insert(session, project);
+        }
         let result = service.call(caller, call).await;
         let after = service.view();
         self.remember_tabs(project, &after);
@@ -350,35 +355,92 @@ impl BrowserServices {
         result
     }
 
-    pub async fn end_session(&self, project: ProjectId, session: SessionId) {
-        let Some(service) = self.inner.services.lock().await.get(&project).cloned() else {
-            let Ok(root) = self.project_root(project).await else {
-                return;
-            };
-            if let Err(err) = forge_browser::views::remove_agent_profile(&root, session) {
-                tracing::debug!(%err, session = session.0, "agent browser profile not removed");
+    /// Where a session's pages open: its own project, and for the assistant's chat the
+    /// project the person has open, because the Browser panel shows that one. A page already
+    /// open stays where it is until the session navigates.
+    pub async fn place(
+        &self,
+        session: SessionId,
+        navigates: bool,
+    ) -> Result<ProjectId, BrowserError> {
+        let last = lock(&self.inner.pages).get(&session).copied();
+        if let Some(last) = last.filter(|_| !navigates) {
+            return Ok(last);
+        }
+        blocking(&self.inner.store, move |store| {
+            let own = store.session_row(session)?.session.project;
+            if crate::assistant_wire::home(store)? != Some(own) {
+                return Ok(own);
             }
-            return;
-        };
-        let before = service.view();
-        service.end_session(session).await;
-        let after = service.view();
-        self.publish_diff(project, &before, &after).await;
+            let open = crate::assistant_wire::open_project(store)?;
+            Ok(open.map_or(own, |project| project.id))
+        })
+        .await
+        .map_err(|err| BrowserError::Backend(format!("store: {err}")))
+    }
+
+    async fn running(&self) -> Vec<(ProjectId, BrowserService)> {
+        let services = self.inner.services.lock().await;
+        services
+            .iter()
+            .map(|(project, service)| (*project, service.clone()))
+            .collect()
+    }
+
+    /// `own` is the deleted chat's project, `everywhere` is for the assistant's chat, whose
+    /// pages open in any project.
+    pub async fn end_session(&self, session: SessionId, own: ProjectId, everywhere: bool) {
+        lock(&self.inner.pages).remove(&session);
+        let running: Vec<(ProjectId, BrowserService)> = self
+            .running()
+            .await
+            .into_iter()
+            .filter(|(project, _)| everywhere || *project == own)
+            .collect();
+        for (project, service) in &running {
+            let before = service.view();
+            service.end_session(session).await;
+            let after = service.view();
+            self.publish_diff(*project, &before, &after).await;
+        }
+        let seen: Vec<ProjectId> = running.iter().map(|(project, _)| *project).collect();
+        let swept = blocking(&self.inner.store, move |store| {
+            let mut projects = store.projects()?;
+            projects
+                .retain(|project| (everywhere || project.id == own) && !seen.contains(&project.id));
+            for project in projects {
+                if let Err(err) = forge_browser::views::remove_agent_profile(&project.root, session)
+                {
+                    tracing::debug!(%err, session = session.0, "agent browser profile not removed");
+                }
+            }
+            Ok(())
+        })
+        .await;
+        if let Err(err) = swept {
+            tracing::debug!(%err, session = session.0, "agent browser profiles not looked up");
+        }
     }
 
     pub async fn end_turn(&self, session: SessionId) {
-        let Ok(row) = blocking(&self.inner.store, move |store| store.session_row(session)).await
-        else {
-            return;
-        };
-        let project = row.session.project;
-        let Some(service) = self.inner.services.lock().await.get(&project).cloned() else {
-            return;
-        };
-        let before = service.view();
-        service.end_turn(session);
-        let after = service.view();
-        self.publish_diff(project, &before, &after).await;
+        let head = blocking(&self.inner.store, move |store| {
+            store.head_by_session(session)
+        })
+        .await;
+        let stays = matches!(head, Ok(None));
+        for (project, service) in self.running().await {
+            let before = service.view();
+            service.end_turn(session, stays);
+            let after = service.view();
+            let open = |tab: &BrowserTabView| matches!(tab.owner, TabOwner::Agent { session: s } if s == session);
+            if !after.tabs.iter().any(open) {
+                let mut pages = lock(&self.inner.pages);
+                if pages.get(&session) == Some(&project) {
+                    pages.remove(&session);
+                }
+            }
+            self.publish_diff(project, &before, &after).await;
+        }
     }
 
     pub fn close_tabs_after_turns(&self, mut endings: tokio::sync::broadcast::Receiver<SessionId>) {
@@ -411,10 +473,7 @@ impl BrowserServices {
     }
 
     pub async fn steer(&self, session: SessionId, text: String) -> Result<(), BrowserError> {
-        let row = blocking(&self.inner.store, move |store| store.session_row(session))
-            .await
-            .map_err(|err| BrowserError::Backend(format!("store: {err}")))?;
-        let project = row.session.project;
+        let project = self.place(session, false).await?;
         let service = self.service(project).await?;
         let before = service.view();
         service.steer(session, text);

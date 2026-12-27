@@ -650,6 +650,18 @@ fn store_icon_set(
             max_bytes: MAX_SET_BYTES,
         });
     }
+    if NamedList::IconThemes
+        .builtins()
+        .contains(&theme.name.as_str())
+    {
+        return Err(failed(
+            "the import",
+            format!(
+                "`{}` is a name Forge uses itself; rename the set",
+                theme.name
+            ),
+        ));
+    }
     let stored = with_origin(manifest, origin)?;
     let target = layout.icons.join(slug(&theme.name));
     let replacing = dir_bytes(&target);

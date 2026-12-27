@@ -34,6 +34,74 @@ pub fn launch_agent_plist(exe: &Path) -> String {
     )
 }
 
+/// The XDG autostart entry. A desktop `Exec` line quotes its program and doubles `%`; the file
+/// format then reads a backslash as an escape, so each one is written twice.
+pub fn autostart_entry(exe: &Path) -> String {
+    let mut program = String::new();
+    for c in exe.display().to_string().chars() {
+        if matches!(c, '"' | '`' | '$' | '\\') {
+            program.push('\\');
+        }
+        program.push(c);
+        if c == '%' {
+            program.push('%');
+        }
+    }
+    format!(
+        "[Desktop Entry]\nType=Application\nName=Forge\nExec=\"{}\" {BACKGROUND_FLAG}\nTerminal=false\n",
+        program.replace('\\', "\\\\")
+    )
+}
+
+#[derive(Debug, Clone)]
+pub struct DesktopEntryFile {
+    dir: PathBuf,
+    exe: PathBuf,
+}
+
+impl DesktopEntryFile {
+    pub fn new(dir: PathBuf, exe: PathBuf) -> Self {
+        Self { dir, exe }
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.dir.join("forge.desktop")
+    }
+}
+
+impl Autostart for DesktopEntryFile {
+    fn is_enabled(&self) -> Result<bool, PathsError> {
+        Ok(self.path().is_file())
+    }
+
+    fn set(&self, enabled: bool) -> Result<(), PathsError> {
+        set_file(&self.dir, self.path(), enabled, || {
+            autostart_entry(&self.exe)
+        })
+    }
+}
+
+fn set_file(
+    dir: &Path,
+    file: PathBuf,
+    enabled: bool,
+    text: impl FnOnce() -> String,
+) -> Result<(), PathsError> {
+    if enabled {
+        std::fs::create_dir_all(dir).map_err(|source| PathsError::Create {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+        std::fs::write(&file, text()).map_err(|source| PathsError::Io { path: file, source })
+    } else {
+        match std::fs::remove_file(&file) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(PathsError::Io { path: file, source }),
+        }
+    }
+}
+
 fn xml_escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -62,21 +130,9 @@ impl Autostart for LaunchAgentFile {
     }
 
     fn set(&self, enabled: bool) -> Result<(), PathsError> {
-        let file = self.path();
-        if enabled {
-            std::fs::create_dir_all(&self.dir).map_err(|source| PathsError::Create {
-                path: self.dir.clone(),
-                source,
-            })?;
-            std::fs::write(&file, launch_agent_plist(&self.exe))
-                .map_err(|source| PathsError::Io { path: file, source })
-        } else {
-            match std::fs::remove_file(&file) {
-                Ok(()) => Ok(()),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(source) => Err(PathsError::Io { path: file, source }),
-            }
-        }
+        set_file(&self.dir, self.path(), enabled, || {
+            launch_agent_plist(&self.exe)
+        })
     }
 }
 
@@ -98,7 +154,7 @@ impl OsAutostart {
         Ok(Self::new(exe))
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     fn launch_agents(&self) -> Result<LaunchAgentFile, PathsError> {
         let home = crate::os::home_dir().ok_or(PathsError::InvalidInput("home folder"))?;
         Ok(LaunchAgentFile::new(
@@ -139,18 +195,23 @@ impl Autostart for OsAutostart {
 }
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
+impl OsAutostart {
+    fn desktop_entry(&self) -> Result<DesktopEntryFile, PathsError> {
+        let config = crate::xdg::config_home().ok_or(PathsError::InvalidInput("home folder"))?;
+        Ok(DesktopEntryFile::new(
+            config.join("autostart"),
+            self.exe.clone(),
+        ))
+    }
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 impl Autostart for OsAutostart {
     fn is_enabled(&self) -> Result<bool, PathsError> {
-        Ok(false)
+        self.desktop_entry()?.is_enabled()
     }
 
     fn set(&self, enabled: bool) -> Result<(), PathsError> {
-        if enabled {
-            Err(PathsError::InvalidInput(
-                "start at sign-in is only on Windows and macOS",
-            ))
-        } else {
-            Ok(())
-        }
+        self.desktop_entry()?.set(enabled)
     }
 }

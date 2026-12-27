@@ -18,6 +18,7 @@ mod approvals;
 pub mod artifacts_export;
 mod artifacts_wire;
 mod assistant_wire;
+mod brain_wire;
 pub mod browser_wire;
 pub mod client;
 mod compact_wire;

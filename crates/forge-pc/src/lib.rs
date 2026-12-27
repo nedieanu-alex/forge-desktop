@@ -1,13 +1,19 @@
 mod awake;
 mod fake;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(any(target_os = "macos", test))]
+mod mac_model;
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod off;
 mod rules;
 mod types;
 #[cfg(windows)]
 mod win;
 mod words;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
 mod worker;
 
 use std::sync::Arc;
@@ -29,12 +35,20 @@ pub fn system_driver() -> Arc<dyn PcDriver> {
     {
         Arc::new(win::WindowsPc::new())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        Arc::new(linux::LinuxPc::new())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Arc::new(mac::MacPc::new())
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         Arc::new(off::Unavailable)
     }
 }
 
 pub fn supported() -> bool {
-    cfg!(windows)
+    cfg!(any(windows, target_os = "linux", target_os = "macos"))
 }

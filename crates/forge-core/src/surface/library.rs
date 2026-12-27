@@ -18,10 +18,10 @@ use crate::engine::EngineKind;
 use crate::hydra::{EngineSpec, PAIR_HEADS_MAX, PAIR_ROLES_MAX, RecipeId, RoleId};
 use crate::ipc::{Reply, Request};
 use crate::ipc_m8::{
-    CallRefusal, LibraryCall, LibraryReply, PairCall, PairDoc, PairReply, RoleDoc, SkillDoc,
-    SkillName, Where,
+    CallRefusal, LibraryCall, LibraryReply, PairCall, PairDoc, PairReply, RoleDoc,
+    SKILLS_MISSING_KIND, SkillDoc, SkillName, SkillsMissingEvent, Where,
 };
-use crate::views_m8::{PackItem, PackRow, PairRow, RoleRow, SkillRow};
+use crate::views_m8::{PackItem, PackRow, PairRow, RoleRow, SkillGap, SkillGapWhy, SkillRow};
 
 pub const FEATURE: &str = "library";
 pub const SKILLS: &str = "skills";
@@ -36,6 +36,7 @@ pub const ROLE_REMOVE: &str = "role.remove";
 pub const ROLE_RESTORE: &str = "role.restore";
 pub const SKILL_CHANGED: &str = "skill.changed";
 pub const ROLE_CHANGED: &str = "role.changed";
+pub const PAIR_CHANGED: &str = "pair.changed";
 pub const PAIRS: &str = "pairs";
 pub const PAIR_SAVE: &str = "pair.save";
 pub const PAIR_REMOVE: &str = "pair.remove";
@@ -47,7 +48,7 @@ pub const PACK_SET: &str = "pack.set";
 pub const SKILLS_PAGE: &str = "Settings › Skills";
 
 pub const LATER: &[&str] = &[];
-pub const PAIRS_PAGE: &str = "Settings › Hydra pairs";
+pub const PAIRS_PAGE: &str = "Settings › Agents and pairs";
 
 pub const SKILL_TEXT_MAX_BYTES: usize = 32 * 1024;
 pub const SKILL_DESCRIPTION_MAX_BYTES: usize = 300;
@@ -82,6 +83,25 @@ const AT: Prop = Prop {
     required: false,
     help: "project (default, this project's .forge folder) or yours (the app-wide folder; the user allows it on a card)",
 };
+
+const ROLE_AT: Prop = Prop {
+    name: "at",
+    ty: Ty::Enum(&["project", "yours"]),
+    required: false,
+    help: "yours (default, every project; the user allows it on a card) or project (only this one)",
+};
+
+const ROLE_SKILLS: Prop = Prop {
+    name: "skills",
+    ty: Ty::StrList {
+        max_items: 64,
+        max_len: 200,
+    },
+    required: false,
+    help: "the only skills this agent gets; [\"*\"] every one that is on; left out: unchanged",
+};
+
+pub const UNKNOWN_SKILL_NEXT: &str = "use names from forge_read(\"skills\"), or a pack's from forge_read(\"packs\") and forge_read(\"pack\", {\"id\": …})";
 
 const REV: Prop = Prop {
     name: "rev",
@@ -263,7 +283,8 @@ pub static RESOURCES: [ResourceSpec; 8] = [
         scope: Scope::Project,
         params: Schema { props: &[PROJECT] },
         fields: &[
-            "id", "name", "purpose", "at", "edit", "index", "mcp", "mode", "rev",
+            "id", "name", "purpose", "at", "edit", "index", "mcp", "mode", "rev", "skills",
+            "missing",
         ],
         bind: bind_roles,
         render: render_roles,
@@ -278,7 +299,8 @@ pub static RESOURCES: [ResourceSpec; 8] = [
             props: &[ROLE_ID, PROJECT],
         },
         fields: &[
-            "id", "name", "purpose", "at", "edit", "index", "mcp", "mode", "rev", "prompt",
+            "id", "name", "purpose", "at", "edit", "index", "mcp", "mode", "rev", "skills",
+            "missing", "prompt",
         ],
         bind: bind_role,
         render: render_role,
@@ -437,13 +459,24 @@ pub static ACTIONS: [ActionSpec; 10] = [
     ActionSpec {
         id: ROLE_SAVE,
         feature: FEATURE,
-        help: "create or replace an agent role; yours (app-wide) asks the user with a card",
+        help: "create or replace an agent role; all projects asks the user, or at project",
         label: "Save an agent role",
         class: Class::Write,
         scope: Scope::Project,
         input: Schema {
             props: &[
-                ROLE_ID, ROLE_NAME, PURPOSE, PROMPT, EDIT, INDEX, MCP, MODE, AT, REV, PROJECT,
+                ROLE_ID,
+                ROLE_NAME,
+                PURPOSE,
+                PROMPT,
+                EDIT,
+                INDEX,
+                MCP,
+                MODE,
+                ROLE_SKILLS,
+                ROLE_AT,
+                REV,
+                PROJECT,
             ],
         },
         output: "id, rev",
@@ -608,7 +641,7 @@ pub static ACTIONS: [ActionSpec; 10] = [
     },
 ];
 
-pub static EVENTS: [EventSpec; 2] = [
+pub static EVENTS: [EventSpec; 4] = [
     EventSpec {
         topic: SKILL_CHANGED,
         feature: FEATURE,
@@ -623,7 +656,31 @@ pub static EVENTS: [EventSpec; 2] = [
         hub_kind: ROLE_CHANGED,
         render: render_role_changed,
     },
+    EventSpec {
+        topic: PAIR_CHANGED,
+        feature: FEATURE,
+        help: "a Hydra pair was saved, removed or restored",
+        hub_kind: PAIR_CHANGED,
+        render: render_pair_changed,
+    },
+    EventSpec {
+        topic: SKILLS_MISSING_KIND,
+        feature: FEATURE,
+        help: "an agent started without a skill it lists; once per project and agent",
+        hub_kind: SKILLS_MISSING_KIND,
+        render: render_skills_missing,
+    },
 ];
+
+fn render_skills_missing(event: &Event) -> Option<String> {
+    let note: SkillsMissingEvent = serde_json::from_value(event.payload.clone()).ok()?;
+    let gaps: Vec<String> = note.missing.iter().map(gap_word).collect();
+    Some(format!(
+        "agent {} started without: {}",
+        note.agent.as_str(),
+        cut(&gaps.join(", "), 200)
+    ))
+}
 
 fn render_skill_changed(event: &Event) -> Option<String> {
     render_library_event("skill", event)
@@ -631,6 +688,10 @@ fn render_skill_changed(event: &Event) -> Option<String> {
 
 fn render_role_changed(event: &Event) -> Option<String> {
     render_library_event("role", event)
+}
+
+fn render_pair_changed(event: &Event) -> Option<String> {
+    render_library_event("pair", event)
 }
 
 fn render_library_event(word: &str, event: &Event) -> Option<String> {
@@ -791,9 +852,21 @@ fn bind_role_save(input: &Value, ctx: &BindCtx) -> Result<Request, SurfaceError>
         Some("ask") => AgentMode::Ask,
         Some(_) | None => AgentMode::Build,
     };
+    let skills = input.get("skills").and_then(Value::as_array).map(|names| {
+        names
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty())
+            .collect()
+    });
+    let at = match input.get("at").and_then(Value::as_str) {
+        Some("project") => Where::Project(project_of(input, ctx)),
+        Some(_) | None => Where::Yours,
+    };
     Ok(Request::Library {
         call: LibraryCall::RoleSave {
-            at: at_of(input, ctx),
+            at,
             doc: RoleDoc {
                 id: role_id(input, ROLE_SAVE)?,
                 name: str_of(input, "name").to_owned(),
@@ -803,6 +876,7 @@ fn bind_role_save(input: &Value, ctx: &BindCtx) -> Result<Request, SurfaceError>
                 index: flag_of(input, "index", true),
                 mcp: flag_of(input, "mcp", false),
                 mode,
+                skills,
             },
             rev: rev_of(input),
         },
@@ -830,7 +904,7 @@ fn bind_role_restore(input: &Value, ctx: &BindCtx) -> Result<Request, SurfaceErr
 fn teach(id: &str, refusal: CallRefusal) -> SurfaceError {
     let roles = id.starts_with("role");
     let (page, list) = if roles {
-        ("Agents", ROLES)
+        ("Agents and pairs", ROLES)
     } else if id.starts_with(PACK) {
         ("Skills", PACKS)
     } else {
@@ -865,7 +939,7 @@ fn teach(id: &str, refusal: CallRefusal) -> SurfaceError {
         CallRefusal::Invalid { field, why } => (
             SurfaceErrorCode::BadInput,
             format!("`{}`: {}", cut(&field, 40), cut(&why, 160)),
-            None,
+            (field == "skills").then(|| UNKNOWN_SKILL_NEXT.to_owned()),
         ),
         CallRefusal::TooLarge { what, max_bytes } => (
             SurfaceErrorCode::BadInput,
@@ -1044,7 +1118,43 @@ fn role_data(row: &crate::views_m8::RoleRow) -> Value {
     if let Some(pack) = &row.pack {
         data["pack"] = json!(pack);
     }
+    if let Some(skills) = &row.skills {
+        data["skills"] = json!(skills);
+    }
+    if !row.missing.is_empty() {
+        data["missing"] = json!(row.missing);
+    }
     data
+}
+
+fn gap_word(gap: &SkillGap) -> String {
+    let why = match (gap.why, &gap.pack) {
+        (SkillGapWhy::Off, _) => "switched off".to_owned(),
+        (SkillGapWhy::PackOff, Some(pack)) => format!("pack {pack} is off"),
+        (SkillGapWhy::PackOff, None) => "its pack is off".to_owned(),
+        (SkillGapWhy::Gone, _) => "gone".to_owned(),
+    };
+    let also = if gap.also_off {
+        ", and switched off"
+    } else {
+        ""
+    };
+    format!("{} ({why}{also})", cut(&gap.name, 48))
+}
+
+fn skills_note(row: &RoleRow) -> String {
+    let Some(skills) = &row.skills else {
+        return "skills: every one that is on".to_owned();
+    };
+    let mut note = format!("skills: {}", cut(&skills.join(", "), 400));
+    if !row.missing.is_empty() {
+        let gaps: Vec<String> = row.missing.iter().map(gap_word).collect();
+        note.push_str(&format!(
+            "; not usable here: {}",
+            cut(&gaps.join(", "), 400)
+        ));
+    }
+    note
 }
 
 fn tools_word(row: &crate::views_m8::RoleRow) -> String {
@@ -1072,7 +1182,7 @@ fn render_roles(
     let mut text = format!("{ROLES} · {} roles", rows.len());
     let mut cut_rows = 0;
     for row in &rows {
-        let line = format!(
+        let mut line = format!(
             "{} · {} · {} · {} — {}",
             row.id.as_str(),
             role_at(row),
@@ -1080,6 +1190,12 @@ fn render_roles(
             mode_word(row.mode),
             cut(&row.purpose, ROLE_LINE_CHARS)
         );
+        if let Some(skills) = &row.skills {
+            line.push_str(&format!(" · {} skills", skills.len()));
+            if !row.missing.is_empty() {
+                line.push_str(&format!(", {} not usable here", row.missing.len()));
+            }
+        }
         if text.len() + 1 + line.len() > TEXT_CAP_BYTES - MORE_LINE_BYTES {
             cut_rows += 1;
             continue;
@@ -1108,7 +1224,7 @@ fn render_role(reply: Reply, params: &Value, ctx: &RenderCtx) -> Result<ReadOutc
     };
     let row = &view.row;
     let head = format!(
-        "role {} · {} · {} · {} · rev {}\n{}\n",
+        "role {} · {} · {} · {} · rev {}\n{}\n{}\n",
         row.id.as_str(),
         row.at.map_or_else(
             || format!("{} (read-only)", role_at(row)),
@@ -1117,7 +1233,8 @@ fn render_role(reply: Reply, params: &Value, ctx: &RenderCtx) -> Result<ReadOutc
         tools_word(row),
         mode_word(row.mode),
         row.rev,
-        cut(&row.purpose, 200)
+        cut(&row.purpose, 200),
+        skills_note(row)
     );
     let room = TEXT_CAP_BYTES - MORE_LINE_BYTES - head.len();
     let mut end = view.prompt.len().min(room);

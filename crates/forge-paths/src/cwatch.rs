@@ -51,7 +51,9 @@ impl WatchRoots {
         }
         #[cfg(not(any(windows, target_os = "macos")))]
         {
-            let _ = &mut add;
+            add("HOME", ".cache", 1);
+            add("HOME", ".config", 1);
+            add("HOME", ".local", 2);
         }
         WatchRoots::new(roots)
     }
@@ -268,7 +270,7 @@ impl Noise {
 fn expand(raw: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     let mut text = raw.to_string();
     if let Some(rest) = text.strip_prefix("~/") {
-        if !cfg!(target_os = "macos") {
+        if cfg!(windows) {
             return None;
         }
         text = format!("{}/{rest}", env("HOME")?);

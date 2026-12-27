@@ -1211,10 +1211,22 @@ impl TurnService {
                 prompt = format!("Hydra head notices:\n{text}\n\n{prompt}");
             }
         }
-        let lead_text = pair
-            .as_ref()
-            .filter(|_| start.mode == AgentMode::Build)
-            .map(forge_hydra::lead_prefix);
+        let lead_text = match pair.as_ref().filter(|_| start.mode == AgentMode::Build) {
+            Some(pair) => {
+                let data = self
+                    .inner
+                    .lead_mcp
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .as_ref()
+                    .map(|config| config.data_dir.clone());
+                let roles =
+                    crate::pairs_wire::lead_roles(&self.inner.store, data, &project_root, pair)
+                        .await;
+                Some(forge_hydra::lead_prefix(pair, &roles))
+            }
+            None => None,
+        };
         let is_acp = start.engine == EngineKind::Acp;
         let in_checkout = !is_head && may_write_checkout(&start);
         let requested_effort = start
@@ -1536,11 +1548,40 @@ impl TurnService {
             Some((text, _, _)) => format!("{text}\n\n{prompt}"),
             None => prompt,
         };
+        let engine_label = match policy.model.as_ref() {
+            Some(model) => format!("{} {}", engine_name.to_lowercase(), model.as_str()),
+            None => engine_name.to_lowercase(),
+        };
+        let offer = {
+            let (session, text, engine) =
+                (start.session, start.prompt.clone(), engine_label.clone());
+            let (fresh_one, tools, rewound) =
+                (resume.is_none(), mcp.is_some(), rewind_note.is_some());
+            blocking(&self.inner.store, move |s| {
+                crate::brain_wire::offer(
+                    s,
+                    &crate::brain_wire::Starting {
+                        session,
+                        prompt: &text,
+                        engine: &engine,
+                        fresh: fresh_one,
+                        is_head,
+                        rewound,
+                        tools,
+                    },
+                )
+            })
+            .await
+            .unwrap_or_else(|err| {
+                tracing::warn!(%err, "lessons could not be read");
+                crate::brain_wire::Offer::default()
+            })
+        };
+        let prompt = match &offer.block {
+            Some(block) => format!("{block}\n\n{prompt}"),
+            None => prompt,
+        };
         let prompt = if mcp.is_some() {
-            let engine_label = match policy.model.as_ref() {
-                Some(model) => format!("{} {}", engine_name.to_lowercase(), model.as_str()),
-                None => engine_name.to_lowercase(),
-            };
             let primer_facts = forge_core::surface::PrimerFacts {
                 project: &facts.project,
                 project_id,
@@ -1552,19 +1593,26 @@ impl TurnService {
                 ledger: facts.ledger.as_deref(),
                 is_head,
                 tools: false,
+                brain: offer.learning,
+                moment: offer.moment,
             };
             let short = forge_core::surface::primer(&primer_facts);
-            let full = crate::library_wire::primer_skills(
+            let (full, note) = crate::library_wire::primer_skills(
                 &self.inner.store,
                 mcp.as_ref().map(|attach| attach.data_dir.as_path()),
                 &project_root,
                 project_id,
+                start.session,
                 forge_core::surface::primer(&forge_core::surface::PrimerFacts {
                     tools: true,
                     ..primer_facts
                 }),
             )
             .await;
+            if let Some(note) = note {
+                crate::library_wire::post_missing_note(&self.inner.store, &self.inner.hub, note)
+                    .await;
+            }
             let standing = full.strip_prefix(&short).map(str::to_owned);
             let primer = if !is_acp && standing.is_some() && standing == told.standing {
                 short
@@ -1748,6 +1796,17 @@ impl TurnService {
             .await
         {
             tracing::warn!(%err, "turn start event could not be published");
+        }
+        let (session, n) = (start.session, turn_row.n);
+        match blocking(&self.inner.store, move |s| {
+            crate::brain_wire::given(s, session, n, &offer)
+        })
+        .await
+        {
+            Ok(event) => {
+                crate::brain_wire::publish(&self.inner.hub, event.into_iter().collect()).await;
+            }
+            Err(err) => tracing::warn!(%err, "given lessons could not be kept"),
         }
         if first_turn && row.session.title == DEFAULT_SESSION_TITLE {
             self.title_from_first_prompt(start.session, &start.prompt)
@@ -2069,7 +2128,19 @@ impl TurnService {
             compacted: false,
         };
 
+        let mut watch = crate::brain_wire::Watch::default();
+
         while let Some(mut event) = coalescer.next(&mut events).await {
+            if let Some(what) = watch.feed(&event, acp) {
+                let n = run.row.n;
+                let kept = blocking(&self.inner.store, move |s| {
+                    crate::brain_wire::noticed(s, session, n, what)
+                })
+                .await;
+                if let Err(err) = kept {
+                    tracing::warn!(%err, "what the turn showed could not be kept for the brain");
+                }
+            }
             match &mut event {
                 EngineEvent::SessionStarted {
                     resume,

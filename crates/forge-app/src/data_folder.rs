@@ -7,6 +7,8 @@
 
 use std::path::Path;
 
+#[cfg(target_os = "linux")]
+use crate::linux::dialog as rfd;
 use anyhow::Context as _;
 use forge_paths::DataDir;
 use forge_paths::resolve::{self, exe_dir};
@@ -50,7 +52,7 @@ pub fn resolve_for_ui(flag: Option<&Path>) -> anyhow::Result<DataDir> {
 struct NativeChooser;
 
 impl Chooser for NativeChooser {
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     fn confirm_system_drive(&self, folder: &Path) -> bool {
         let answer = rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Warning)
@@ -64,7 +66,7 @@ impl Chooser for NativeChooser {
         answer == rfd::MessageDialogResult::Yes
     }
 
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     fn confirm_system_drive(&self, _folder: &Path) -> bool {
         false
     }

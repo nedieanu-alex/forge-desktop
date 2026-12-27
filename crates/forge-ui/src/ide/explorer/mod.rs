@@ -25,7 +25,7 @@ use watch::{ExplorerCommand, ExplorerUpdate, ExplorerWorker};
 
 use crate::drive::AgentControl;
 use crate::ide::agent_id::path_hex;
-use crate::ide::file_icons::FileIcons;
+use crate::ide::file_icons::{Entry, FileIcons};
 use crate::ide::paint;
 use crate::theme::{Theme, font_medium, font_regular};
 
@@ -101,6 +101,10 @@ impl Default for Explorer {
 impl Explorer {
     pub fn set_icons(&mut self, icons: Arc<FileIcons>) {
         self.icons = Some(icons);
+    }
+
+    fn folder_icons(&self) -> Option<&FileIcons> {
+        self.icons.as_deref().filter(|icons| icons.has_folders())
     }
 
     pub fn with_poll_interval(mut self, interval: Duration) -> Self {
@@ -677,7 +681,10 @@ impl Explorer {
                     format!("Show more ({hidden} hidden)"),
                 )
                 .attach(ui, &response);
-                let x = rect.left() + theme.space.s8 + row.depth as f32 * theme.space.s14;
+                let mut x = rect.left() + theme.space.s8 + row.depth as f32 * theme.space.s14;
+                if self.folder_icons().is_some() {
+                    x += theme.space.s10 + theme.sizes.icon_inline + theme.space.s6;
+                }
                 ui.painter().text(
                     Pos2::new(x, rect.center().y),
                     Align2::LEFT_CENTER,
@@ -718,8 +725,8 @@ impl Explorer {
                     );
                 }
                 let indent = theme.space.s8 + row.depth as f32 * theme.space.s14;
-                let label_x = if entry.is_dir {
-                    let expanded = self.expanded.contains(&entry.path);
+                let expanded = entry.is_dir && self.expanded.contains(&entry.path);
+                if entry.is_dir {
                     paint::expansion_triangle(
                         ui,
                         Pos2::new(
@@ -730,31 +737,32 @@ impl Explorer {
                         theme.sizes.tree_expander,
                         c.text_muted,
                     );
-                    rect.left() + indent + theme.space.s10
+                }
+                // With folder icons, files leave the arrow's room free so icons line up.
+                let icons = if entry.is_dir {
+                    self.folder_icons()
                 } else {
-                    let x = rect.left() + indent;
-                    match self.icons.as_deref().filter(|icons| icons.is_active()) {
-                        Some(icons) => {
-                            let size = theme.sizes.icon_small;
-                            if ui.is_rect_visible(rect)
-                                && let Some(texture) =
-                                    icons.texture_for(ui.ctx(), &entry.name, size)
-                            {
-                                let at = Rect::from_center_size(
-                                    Pos2::new(x + size / 2.0, rect.center().y),
-                                    vec2(size, size),
-                                );
-                                ui.painter().image(
-                                    texture.id(),
-                                    at,
-                                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                    crate::theme::IMAGE_UNTINTED,
-                                );
-                            }
-                            x + size + theme.space.s6
+                    self.icons.as_deref().filter(|icons| icons.is_active())
+                };
+                let mut x = rect.left() + indent;
+                if entry.is_dir || self.folder_icons().is_some() {
+                    x += theme.space.s10;
+                }
+                let label_x = match icons {
+                    Some(icons) => {
+                        let size = theme.sizes.icon_inline;
+                        if ui.is_rect_visible(rect) {
+                            let what = if entry.is_dir {
+                                Entry::Folder { open: expanded }
+                            } else {
+                                Entry::File(&entry.name)
+                            };
+                            let at = Pos2::new(x, rect.center().y);
+                            icons.paint(ui.painter(), theme, what, at, size, entry.ignored);
                         }
-                        None => x,
+                        x + size + theme.space.s6
                     }
+                    None => x,
                 };
                 let color = if entry.ignored {
                     c.text_disabled

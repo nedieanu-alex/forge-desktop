@@ -521,6 +521,22 @@ struct NewTask {
     start: bool,
 }
 
+/// What an agent writes for another chat takes its mark there.
+async fn carry_mark(
+    shared: &Shared,
+    actor: Option<SessionId>,
+    to: SessionId,
+) -> Result<(), IpcError> {
+    let Some(from) = actor else {
+        return Ok(());
+    };
+    blocking(&shared.store, move |s| {
+        crate::brain_wire::carry(s, from, to)
+    })
+    .await
+    .map_err(|err| store_error(&err))
+}
+
 async fn create(
     shared: &Shared,
     actor: Option<SessionId>,
@@ -548,6 +564,7 @@ async fn create(
         Reply::SessionCreated { session } => session.session.id,
         _ => return Err(unexpected("create session")),
     };
+    carry_mark(shared, actor, session).await?;
     let patch = SessionPatch {
         title: Some(title),
         settings: None,
@@ -648,6 +665,7 @@ async fn brief(
             ),
         )));
     }
+    carry_mark(shared, actor, session).await?;
     let tell = actor != Some(session);
     let changed = card.queued_brief.as_deref() != Some(brief.as_str());
     let saved = blocking(&shared.store, move |s| {
@@ -797,6 +815,7 @@ async fn start(
             ),
         )));
     };
+    carry_mark(shared, actor, session).await?;
     let turn = start_turn(shared, session, plan::task_prompt(actor, &brief)).await?;
     Ok(PlannerReply::Started { session, turn })
 }

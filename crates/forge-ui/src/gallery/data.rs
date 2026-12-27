@@ -9,6 +9,7 @@ use forge_core::agent::{
 use forge_core::engine::{
     EngineErrorKind, EngineEvent, EngineKind, TokenUsage, ToolSummary, TurnEnd,
 };
+use forge_core::ipc_m8::SKILLS_MISSING_KIND;
 use forge_core::{Event, EventSeq, ProjectId, Session, SessionId, Topic};
 
 use crate::agent::port::PortEvent;
@@ -29,6 +30,36 @@ pub const CJK: &str =
 pub const EMOJI: &str = "Shipped \u{1F680} tests green \u{2705} \u{274C} one flaky \u{26A0}\u{FE0F} \u{1F527} \u{1F4DD} \u{2728} \u{1F44D} \u{2192} \u{2190} \u{2713} \u{2717} \u{2022} \u{2026} \u{1F9EA} \u{1F41B} \u{1F4E6} \u{1F525} \u{1F4A1} \u{27A1}\u{FE0F} 1\u{FE0F}\u{20E3} \u{1F44D}\u{1F3FD} \u{1F1F7}\u{1F1F4} \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
 pub const BOXES: &str = "\u{250C}\u{2500}\u{252C}\u{2500}\u{2510}\n\u{2502} \u{2502} \u{2502}\n\u{251C}\u{2500}\u{253C}\u{2500}\u{2524}\n\u{2514}\u{2500}\u{2534}\u{2500}\u{2518}";
 pub const LONG_PATH: &str = "src/features/customer-portal/components/billing/invoices/history/InvoiceHistoryTableRowActionsMenu.tsx";
+
+/// The chat of a team whose agents started short of a skill: one still to answer, one that
+/// was turned on.
+pub fn skills_chat(state: &mut AgentState) {
+    let session = SessionId(1);
+    state.ui_for(session).model = crate::transcript::TranscriptModel::default();
+    let note = |name: &str, skill: &str| {
+        serde_json::json!({
+            "session": session, "head": 1, "agent": "worker", "name": name, "listed": 4,
+            "missing": [{"name": skill, "why": "off"}],
+        })
+    };
+    let mut feed = Feed::new(session, 4000);
+    feed.start(
+        1,
+        AgentMode::Build,
+        Some("opus"),
+        "Use the pair. Slow down repeated wrong passwords, with tests.",
+    );
+    feed.text("Architect plans the limit first, then Careful worker builds it with tests.");
+    feed.raw(SKILLS_MISSING_KIND, note("Strict checker", "tdd"));
+    feed.raw(
+        SKILLS_MISSING_KIND,
+        note("Careful worker", "typescript-best-practices"),
+    );
+    feed.end(1, TurnEnd::Completed { exit_code: Some(0) });
+    feed.apply(state);
+    let usable = ["tdd".to_owned()].into_iter().collect();
+    state.ui_for(session).model.refresh_skills(&usable);
+}
 
 pub fn stress_text() -> String {
     format!("{ROMANIAN}\n{CJK}\n{EMOJI}\n{NO_SPACES}")
@@ -68,6 +99,13 @@ impl Feed {
             ev.store_kind(),
             serde_json::to_value(ev).unwrap_or_default(),
         ));
+        self
+    }
+
+    pub fn raw(&mut self, kind: &str, payload: serde_json::Value) -> &mut Self {
+        self.seq += 1;
+        let topic = Topic::session(self.session);
+        self.out.push(event(self.seq, topic, kind, payload));
         self
     }
 
@@ -719,4 +757,484 @@ pub fn tall_draft() -> String {
         .map(|n| format!("LINE {n:02} of a draft that is longer than the input is tall"))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Lesson rows and changes as the `brain/B` board draws them.
+pub mod brain {
+    use forge_core::brain::{
+        Author, BrainScope, Change, ChangeKind, Lesson, LessonId, LessonKind, LessonSource,
+        LessonState, LessonWhen, WaitReason,
+    };
+    use forge_core::ipc_brain::{
+        BrainCounts, BrainPage, GIVEN_KIND, GivenEvent, LEARNED_KIND, LearnedEvent, LessonCard,
+        LessonView, WeekTotals,
+    };
+    use forge_core::{ProjectId, SessionId};
+
+    use super::{AgentState, Feed};
+    use forge_core::agent::AgentMode;
+    use forge_core::engine::{EngineEvent, TurnEnd};
+
+    const HOUR: i64 = 3_600_000;
+    const DAY: i64 = 24 * HOUR;
+    pub const PROJECT: ProjectId = ProjectId(1);
+
+    struct Sample {
+        id: i64,
+        kind: LessonKind,
+        state: LessonState,
+        text: &'static str,
+        why: &'static str,
+        helped: u32,
+        reported: u32,
+        given: u32,
+        new: bool,
+    }
+
+    fn view(scope: BrainScope, sample: &Sample) -> LessonView {
+        let now = forge_core::now_ms();
+        LessonView {
+            lesson: Lesson {
+                id: LessonId(sample.id),
+                scope,
+                kind: sample.kind,
+                text: sample.text.to_owned(),
+                why: sample.why.to_owned(),
+                when: LessonWhen::default(),
+                source: LessonSource {
+                    by: Author::Agent,
+                    session: Some(SessionId(2)),
+                    title: Some("Blog pagination".to_owned()),
+                    turn: Some(3),
+                    commit: None,
+                },
+                state: sample.state,
+                waits: (sample.state == LessonState::Waiting).then_some(WaitReason::Suggestion),
+                replaces: None,
+                given: sample.given,
+                helped: sample.helped,
+                wrong: 0,
+                seen: if sample.state == LessonState::Waiting {
+                    11
+                } else {
+                    1
+                },
+                projects: vec![ProjectId(1), ProjectId(2), ProjectId(3)],
+                created_ms: now - 3 * DAY,
+                updated_ms: now - DAY,
+                used_ms: now - HOUR,
+            },
+            session_title: Some("Blog pagination".to_owned()),
+            reported: sample.reported,
+            new: sample.new,
+        }
+    }
+
+    fn lesson(
+        id: i64,
+        kind: LessonKind,
+        text: &'static str,
+        why: &'static str,
+        helped: u32,
+        of: u32,
+    ) -> Sample {
+        Sample {
+            id,
+            kind,
+            state: LessonState::Active,
+            text,
+            why,
+            helped,
+            reported: of,
+            given: of,
+            new: false,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn change(
+        id: i64,
+        lesson: i64,
+        scope: BrainScope,
+        kind: ChangeKind,
+        text: &str,
+        detail: Option<&str>,
+        title: Option<&str>,
+        ago: i64,
+    ) -> Change {
+        Change {
+            id,
+            lesson: LessonId(lesson),
+            scope,
+            kind,
+            text: text.to_owned(),
+            detail: detail.map(str::to_owned),
+            by: Author::Agent,
+            session: None,
+            title: title.map(str::to_owned),
+            at_ms: forge_core::now_ms() - ago,
+        }
+    }
+
+    fn counts() -> BrainCounts {
+        BrainCounts {
+            project: 7,
+            forge: 5,
+            project_waiting: 0,
+            forge_waiting: 0,
+        }
+    }
+
+    pub fn project_page() -> BrainPage {
+        let scope = BrainScope::Project(PROJECT);
+        let mut newest = lesson(
+            4,
+            LessonKind::Trap,
+            "Blog dates are kept in UTC, show them in local time.",
+            "Posts showed up one day early.",
+            0,
+            0,
+        );
+        newest.new = true;
+        let mut asleep = lesson(
+            7,
+            LessonKind::Trap,
+            "Pin the old image package.",
+            "The new one dropped the resize call.",
+            1,
+            1,
+        );
+        asleep.state = LessonState::Asleep;
+        let samples = [
+            lesson(
+                1,
+                LessonKind::Start,
+                "Seed the database before the login tests.",
+                "Otherwise they fail with \u{201c}no such user\u{201d}.",
+                9,
+                9,
+            ),
+            lesson(
+                2,
+                LessonKind::Start,
+                "The dev server needs port 4000. Port 3000 is taken by the admin.",
+                "Two agents started it on the wrong one.",
+                4,
+                4,
+            ),
+            lesson(
+                3,
+                LessonKind::Trap,
+                "Do not edit src/generated, the build writes it again.",
+                "A change was lost this way in Blog pagination.",
+                6,
+                6,
+            ),
+            newest,
+            lesson(
+                5,
+                LessonKind::Preference,
+                "Use the Button that exists, do not make a new one.",
+                "You sent it back twice.",
+                7,
+                8,
+            ),
+            lesson(
+                6,
+                LessonKind::Preference,
+                "Short commit messages, no list of files.",
+                "You changed three of them by hand.",
+                12,
+                12,
+            ),
+            asleep,
+        ];
+        BrainPage {
+            scope,
+            learning: true,
+            forge_learning: true,
+            lessons: samples.iter().map(|s| view(scope, s)).collect(),
+            changes: vec![
+                change(
+                    5,
+                    4,
+                    scope,
+                    ChangeKind::Learned,
+                    "Blog dates are kept in UTC, show them in local time.",
+                    None,
+                    Some("Blog pagination"),
+                    HOUR,
+                ),
+                change(
+                    4,
+                    1,
+                    scope,
+                    ChangeKind::Helped,
+                    "Seed the database before the login tests.",
+                    None,
+                    Some("Admin login flow"),
+                    2 * HOUR,
+                ),
+                change(
+                    3,
+                    2,
+                    scope,
+                    ChangeKind::Corrected,
+                    "The dev server needs port 4000.",
+                    Some("port 4001"),
+                    Some("Vite move"),
+                    DAY,
+                ),
+                change(
+                    2,
+                    9,
+                    scope,
+                    ChangeKind::Dropped,
+                    "clear the cache first",
+                    Some("wrong twice"),
+                    None,
+                    3 * DAY,
+                ),
+                change(
+                    1,
+                    7,
+                    scope,
+                    ChangeKind::Asleep,
+                    "pin the old image package",
+                    None,
+                    None,
+                    5 * DAY,
+                ),
+            ],
+            week: WeekTotals {
+                given: 41,
+                helped: 38,
+            },
+            counts: counts(),
+        }
+    }
+
+    /// All of Forge with two suggestions waiting on top.
+    pub fn forge_page() -> BrainPage {
+        let scope = BrainScope::Forge;
+        let mut tests = lesson(
+            21,
+            LessonKind::Strength,
+            "Tests go to Codex, screens go to Claude",
+            "",
+            0,
+            0,
+        );
+        tests.state = LessonState::Waiting;
+        let mut picture = lesson(
+            22,
+            LessonKind::Preference,
+            "Show me a picture before you change a screen",
+            "",
+            0,
+            0,
+        );
+        picture.state = LessonState::Waiting;
+        let mut samples = [
+            tests,
+            picture,
+            lesson(
+                23,
+                LessonKind::Preference,
+                "Plain words, short answers",
+                "You wrote this",
+                0,
+                0,
+            ),
+            lesson(
+                24,
+                LessonKind::Preference,
+                "Never open a window while I work",
+                "Kept 6 days ago",
+                20,
+                21,
+            ),
+            lesson(
+                25,
+                LessonKind::Strength,
+                "Give long searches to a cheaper model",
+                "Seen in 9 tasks, 4 projects",
+                0,
+                0,
+            ),
+            lesson(
+                26,
+                LessonKind::Idea,
+                "Open the changed file from the chat with one click",
+                "Noted by an agent in Planner work",
+                0,
+                0,
+            ),
+            lesson(
+                27,
+                LessonKind::Idea,
+                "A quieter sound when an agent is done",
+                "You said it in a chat",
+                0,
+                0,
+            ),
+        ];
+        samples[2].given = 48;
+        samples[4].given = 17;
+        let mut lessons: Vec<LessonView> = samples.iter().map(|s| view(scope, s)).collect();
+        // One suggestion says why and takes the place of a kept line, so Keep shows both.
+        lessons[0].lesson.why = "Codex wrote the last eight test files with no rework.".to_owned();
+        lessons[0].lesson.replaces = Some(LessonId(25));
+        BrainPage {
+            scope,
+            learning: true,
+            forge_learning: true,
+            lessons,
+            changes: vec![change(
+                8,
+                24,
+                scope,
+                ChangeKind::Kept,
+                "Never open a window while I work",
+                None,
+                None,
+                6 * DAY,
+            )],
+            week: WeekTotals {
+                given: 86,
+                helped: 1,
+            },
+            counts: BrainCounts {
+                forge_waiting: 2,
+                ..counts()
+            },
+        }
+    }
+
+    /// A long list with texts at the longest the brain keeps.
+    pub fn long_page() -> BrainPage {
+        let mut page = project_page();
+        const LONG_TEXT: &str = "Run the database migrations against a fresh copy before the end to end tests, then seed the admin user, or the login tests fail in a way that looks like a wrong password every time.";
+        const LONG_WHY: &str = "Three agents spent most of a turn on this: the error says wrong password, the real cause is that the table is one column behind, and the seed script skips users when it cannot write the new column at all.";
+        let scope = page.scope;
+        let long = lesson(40, LessonKind::Start, LONG_TEXT, LONG_WHY, 123, 140);
+        page.lessons.insert(0, view(scope, &long));
+        let unbroken = lesson(
+            41,
+            LessonKind::Trap,
+            "src/generated/api/clients/administration/authentication/session-refresh-token-rotation.generated.ts is written again by every build.",
+            "",
+            0,
+            0,
+        );
+        page.lessons.insert(3, view(scope, &unbroken));
+        page.learning = true;
+        page.forge_learning = false;
+        page
+    }
+
+    pub fn empty_page() -> BrainPage {
+        BrainPage {
+            scope: BrainScope::Project(PROJECT),
+            learning: true,
+            forge_learning: true,
+            lessons: Vec::new(),
+            changes: Vec::new(),
+            week: WeekTotals::default(),
+            counts: BrainCounts {
+                project: 0,
+                ..counts()
+            },
+        }
+    }
+
+    fn card(id: i64, text: &str) -> LessonCard {
+        LessonCard {
+            id: LessonId(id),
+            scope: BrainScope::Project(PROJECT),
+            kind: LessonKind::Start,
+            text: text.to_owned(),
+        }
+    }
+
+    const WAITING_WHY: &str = "The error told a stranger which addresses have an account.";
+
+    /// What the brain answers later about the waiting row of [`chat`]: it takes the place
+    /// of an older lesson.
+    pub fn chat_answered() -> [LessonView; 2] {
+        let scope = BrainScope::Project(PROJECT);
+        let held = |id, state, text| {
+            let sample = Sample {
+                state,
+                ..lesson(id, LessonKind::Start, text, WAITING_WHY, 0, 0)
+            };
+            view(scope, &sample)
+        };
+        let mut waiting = held(
+            9,
+            LessonState::Waiting,
+            "Login errors must not say whether the address exists",
+        );
+        waiting.lesson.replaces = Some(LessonId(10));
+        let old = held(
+            10,
+            LessonState::Active,
+            "Say which part of the login was wrong",
+        );
+        [waiting, old]
+    }
+
+    /// The chat of the `brain/Chat` board, with one lesson kept at once and one waiting.
+    pub fn chat(state: &mut AgentState) {
+        let session = SessionId(1);
+        state.ui_for(session).model = crate::transcript::TranscriptModel::default();
+        let mut feed = Feed::new(session, 4000);
+        feed.start(
+            1,
+            AgentMode::Build,
+            Some("opus"),
+            "Slow down repeated wrong passwords, with tests.",
+        );
+        feed.raw(
+            GIVEN_KIND,
+            serde_json::to_value(GivenEvent {
+                session,
+                turn: 1,
+                lessons: vec![
+                    card(1, "Seed the database before the login tests"),
+                    card(6, "Short commit messages, no list of files"),
+                ],
+            })
+            .unwrap_or_default(),
+        );
+        feed.engine(&EngineEvent::TextFinal {
+            text: "I added the limit in `src/admin/login.ts`. My first test run failed, because all tests came from the same address and blocked each other. They use a new address now.\n\nWrong passwords now get slower after five tries.".to_owned(),
+        });
+        for (id, text, waiting) in [
+            (
+                8,
+                "The rate limit counts per address, so tests must use a new address each time",
+                false,
+            ),
+            (
+                9,
+                "Login errors must not say whether the address exists",
+                true,
+            ),
+        ] {
+            feed.raw(
+                LEARNED_KIND,
+                serde_json::to_value(LearnedEvent {
+                    session,
+                    turn: 1,
+                    lesson: card(id, text),
+                    why: if waiting { WAITING_WHY } else { "" }.to_owned(),
+                    waiting,
+                })
+                .unwrap_or_default(),
+            );
+        }
+        feed.end(1, TurnEnd::Completed { exit_code: Some(0) });
+        feed.apply(state);
+    }
 }

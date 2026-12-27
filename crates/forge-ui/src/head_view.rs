@@ -175,7 +175,7 @@ fn pick_plan(
 ) -> Plan {
     let painter = ui.painter();
     let dot = crate::kit::StateDot::size(theme);
-    let chip = role_chip_width(painter, theme, head.row.role.as_str());
+    let chip = role_chip_width(painter, theme, head.role_word());
     let engine = crate::theme::text_width(painter, engine_text, font_regular(theme.text.dense));
     for plan in PLANS {
         let mut left = back_width(ui, theme) + GAP + dot + theme.space.s6 + 1.0 + name_width;
@@ -315,7 +315,7 @@ fn show_header(
             ui.painter(),
             theme,
             pos2(x, cy),
-            head.row.role.as_str(),
+            head.role_word(),
             c.surface,
         );
     }
@@ -629,8 +629,13 @@ pub(crate) fn head_transcript(
             theme,
         );
         for action in shown.actions {
-            if let TranscriptAction::OpenFile { path, line } = action {
-                reveal = Some(RevealRequest { path, line });
+            match action {
+                TranscriptAction::OpenFile { path, line } => {
+                    reveal = Some(RevealRequest { path, line });
+                }
+                TranscriptAction::Lesson(call) => state.lesson_calls.push(call),
+                TranscriptAction::TurnOnSkills(gaps) => state.skill_calls.asks.push(gaps),
+                _ => {}
             }
         }
     }

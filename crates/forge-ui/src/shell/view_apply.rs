@@ -75,11 +75,11 @@ impl Shell {
                     );
                 }
             }
-            ViewCall::Browser { show } => {
-                if show != self.browser.is_some() {
-                    self.toggle_browser();
-                }
-            }
+            ViewCall::Browser { show: false, .. } => self.hide_browser(),
+            ViewCall::Browser {
+                show: true,
+                session,
+            } => self.show_browser_for_agent(session),
             ViewCall::FocusHead { lead, head } => {
                 if !self.focus_head(lead, head) {
                     self.refuse_view_call(
@@ -91,6 +91,19 @@ impl Shell {
             }
             ViewCall::Settings { page, query } => self.open_settings_at(page, query),
             ViewCall::Report(_) | ViewCall::Read => {}
+        }
+    }
+
+    fn show_browser_for_agent(&mut self, session: Option<SessionId>) {
+        self.show_code_app();
+        if self.browser.is_none() {
+            self.toggle_browser();
+        }
+        if let (Some(pane), Some(session)) = (&mut self.browser, session) {
+            pane.show_page_of(session);
+        }
+        if let (Some(port), Some(project)) = (&mut self.browser_port, &self.state.project) {
+            port.view(project.id);
         }
     }
 

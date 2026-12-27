@@ -85,7 +85,11 @@ pub static RESOURCES: [ResourceSpec; 2] = [
     ResourceSpec {
         id: PC_APPS,
         feature: FEATURE,
-        help: "apps open on this Windows PC you may ask to use; off until the user allows",
+        help: if cfg!(windows) {
+            "apps open on this Windows PC you may ask to use; off until the user allows"
+        } else {
+            "apps open on this computer you may ask to use; off until the user allows"
+        },
         label: "List open apps",
         scope: Scope::App,
         params: Schema::EMPTY,
@@ -436,8 +440,13 @@ fn render_apps(
         text.push_str(&format!("… {} more\n", rows.len() - shown));
     }
     if hidden > 0 {
+        let kinds = if cfg!(windows) {
+            "parts of Windows and apps that run as administrator"
+        } else {
+            "parts of the system and apps with more rights than yours"
+        };
         text.push_str(&format!(
-            "{hidden} left out: Forge, browsers, terminals, code editors, password managers, parts of Windows and apps that run as administrator are never offered\n"
+            "{hidden} left out: Forge, browsers, terminals, code editors, password managers, {kinds} are never offered\n"
         ));
     }
     match &lease {

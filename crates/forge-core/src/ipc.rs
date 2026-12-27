@@ -14,6 +14,7 @@ use crate::hydra::{HeadCall, HeadReply, McpCap};
 use crate::index::IndexCall;
 use crate::ipc_activity::ProjectActivity;
 use crate::ipc_artifacts::{ArtifactCall, ArtifactReply};
+use crate::ipc_brain::{BrainCall, BrainReply};
 use crate::ipc_browser::{BrowserRequest, BrowserResponse};
 use crate::ipc_editor::{EditorCall, EditorReply};
 use crate::ipc_evidence::{EvidenceCall, EvidenceReply};
@@ -41,7 +42,7 @@ use crate::voice_pack::{TalkState, VoicePackCall, VoicePackView, VoiceStatus};
 use crate::{Event, EventSeq, NewEvent, Project, ProjectId, SessionId, Topic, UnixMs};
 
 /// Version of this protocol; the daemon rejects a different one.
-pub const PROTOCOL_VERSION: u32 = 45;
+pub const PROTOCOL_VERSION: u32 = 46;
 /// Longest allowed frame (one line), in bytes.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// How long a new connection has to send `Hello`.
@@ -351,6 +352,9 @@ pub enum Request {
     Health {
         call: HealthCall,
     },
+    Brain {
+        call: BrainCall,
+    },
     View {
         call: ViewCall,
     },
@@ -563,6 +567,9 @@ pub enum Reply {
     },
     Health {
         reply: HealthReply,
+    },
+    Brain {
+        reply: BrainReply,
     },
     View {
         reply: ViewReply,

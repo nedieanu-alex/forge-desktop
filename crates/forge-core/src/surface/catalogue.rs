@@ -7,8 +7,8 @@ use super::error::{SurfaceError, SurfaceErrorCode, other_tool};
 use super::schema::{Prop, Schema, SchemaViolation, Ty};
 use super::spec::{ActionSpec, Class, EventSpec, ReadOutcome, RenderCtx, ResourceSpec};
 use super::{
-    approval, artifacts, assistant, bench, browser, compact, editor, engines, evidence, goal,
-    grants, handoff, heads, health, index, info, ledger, library, mcp, pc, planner, plugins,
+    approval, artifacts, assistant, bench, brain, browser, compact, editor, engines, evidence,
+    goal, grants, handoff, heads, health, index, info, ledger, library, mcp, pc, planner, plugins,
     projects, question, remote, repo, retry, seo, sessions, settings, terminal, themes, vault,
     verify, view, workflows,
 };
@@ -171,6 +171,7 @@ static CATALOGUE: LazyLock<Catalogue> = LazyLock::new(|| Catalogue {
         &health::ACTIONS,
         &pc::ACTIONS,
         &bench::ACTIONS,
+        &brain::ACTIONS,
     ]
     .into_iter()
     .flatten()
@@ -212,6 +213,7 @@ static CATALOGUE: LazyLock<Catalogue> = LazyLock::new(|| Catalogue {
         &health::RESOURCES,
         &pc::RESOURCES,
         &bench::RESOURCES,
+        &brain::RESOURCES,
     ]
     .into_iter()
     .flatten()
@@ -253,6 +255,7 @@ static CATALOGUE: LazyLock<Catalogue> = LazyLock::new(|| Catalogue {
         &health::EVENTS,
         &pc::EVENTS,
         &bench::EVENTS,
+        &brain::EVENTS,
     ]
     .into_iter()
     .flatten()
@@ -274,7 +277,16 @@ impl Catalogue {
                     return err;
                 }
                 let known: Vec<&str> = self.actions.iter().map(|a| a.id).collect();
-                SurfaceError::unknown(SurfaceErrorCode::UnknownAction, id, &known)
+                let mut err = SurfaceError::unknown(SurfaceErrorCode::UnknownAction, id, &known);
+                let family = id.split('.').next().unwrap_or(id);
+                if let Some(spec) = self.resources.iter().find(|r| r.id == family) {
+                    err.next = Some(format!(
+                        "to read or search: forge_read(\"{family}\", {{{}}}); or call forge_find \
+                         to list ids",
+                        spec.params.signature()
+                    ));
+                }
+                err
             })
     }
 

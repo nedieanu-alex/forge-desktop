@@ -45,6 +45,7 @@ const AGENT_CLOSED_TAB: &str =
 const SESSION_ENDED: &str = "This session was deleted, and its browser tab with it.";
 const TURN_ENDED: &str =
     "The turn ended, so its browser tab was closed. Open a new one with browser_navigate.";
+const RESTING_TABS: usize = 3;
 
 pub fn view_poll_delay(attempt: u32) -> Duration {
     VIEW_POLL_FIRST
@@ -139,6 +140,7 @@ struct ServiceState {
     ended_sessions: HashSet<SessionId>,
     user_closed: HashSet<SessionId>,
     revoked: HashSet<SessionId>,
+    resting: Vec<SessionId>,
     tabs: HashMap<TabId, Arc<TabHandle>>,
     order: Vec<TabId>,
     next_tab: u64,
@@ -151,6 +153,20 @@ struct ServiceState {
 }
 
 impl ServiceState {
+    fn agent_tab(&self, session: SessionId) -> Option<TabId> {
+        self.tabs
+            .values()
+            .find(|tab| matches!(tab.owner, TabOwner::Agent { session: owner } if owner == session))
+            .map(|tab| tab.id)
+    }
+
+    fn in_use(&self, tab: TabId) -> bool {
+        self.tabs.get(&tab).is_some_and(|tab| {
+            let state = lock(&tab.state);
+            state.control == Control::User || !state.subscribers.is_empty()
+        })
+    }
+
     fn tab_order(&mut self) -> &[TabId] {
         let tabs = &self.tabs;
         self.order.retain(|id| tabs.contains_key(id));
@@ -173,6 +189,7 @@ impl ServiceState {
             ended_sessions: HashSet::new(),
             user_closed: HashSet::new(),
             revoked: HashSet::new(),
+            resting: Vec::new(),
             tabs: HashMap::new(),
             order: Vec::new(),
             next_tab: tab_base.saturating_add(1),
@@ -411,25 +428,30 @@ impl BrowserService {
         }
     }
 
-    pub fn end_turn(&self, session: SessionId) {
-        let tab = {
+    /// `stays`: a chat's page stays open for the person, up to `RESTING_TABS` of them; a
+    /// head's page closes.
+    pub fn end_turn(&self, session: SessionId, stays: bool) {
+        let done: Vec<TabId> = {
             let mut state = lock(&self.inner.state);
             state.user_closed.remove(&session);
-            state
-                .tabs
-                .values()
-                .find(|tab| matches!(tab.owner, TabOwner::Agent { session: owner } if owner == session))
-                .cloned()
+            let ending = (!stays).then(|| state.agent_tab(session)).flatten();
+            let ending = ending.filter(|tab| !state.in_use(*tab));
+            if !state.resting.contains(&session) {
+                state.resting.push(session);
+            }
+            let mut open: Vec<(SessionId, TabId)> = state
+                .resting
+                .iter()
+                .filter_map(|session| Some((*session, state.agent_tab(*session)?)))
+                .collect();
+            state.resting = open.iter().map(|(session, _)| *session).collect();
+            open.retain(|(_, tab)| !state.in_use(*tab) && Some(*tab) != ending);
+            let over = open.len().saturating_sub(RESTING_TABS);
+            let oldest = open.into_iter().take(over).map(|(_, tab)| tab);
+            oldest.chain(ending).collect()
         };
-        let Some(tab) = tab else {
-            return;
-        };
-        let keep = {
-            let state = lock(&tab.state);
-            state.control == Control::User || !state.subscribers.is_empty()
-        };
-        if !keep {
-            let _ = self.inner.remove_tab(tab.id, TURN_ENDED);
+        for tab in done {
+            let _ = self.inner.remove_tab(tab, TURN_ENDED);
         }
     }
 
@@ -847,6 +869,7 @@ impl ServiceInner {
 
     fn check_reopen(&self, session: SessionId, call: &BrowserCall) -> Result<(), BrowserError> {
         let mut state = lock(&self.state);
+        state.resting.retain(|rested| *rested != session);
         if state.revoked.contains(&session) {
             return Err(BrowserError::Stopped);
         }

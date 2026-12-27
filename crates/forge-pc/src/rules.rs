@@ -551,6 +551,342 @@ const FINE_IN_THE_WINDOWS_FOLDER: &[&str] = &[
     "wordpad",
 ];
 
+/// Linux program names, by their whole name or their last reverse-DNS part.
+const LINUX_PROGRAMS: &[(&str, &[&str])] = &[
+    (
+        "a terminal or a window to another computer",
+        &[
+            "xterm",
+            "uxterm",
+            "lxterm",
+            "rxvt",
+            "urxvt",
+            "st",
+            "foot",
+            "footclient",
+            "konsole",
+            "yakuake",
+            "guake",
+            "tilda",
+            "tilix",
+            "terminator",
+            "ptyxis",
+            "kgx",
+            "blackbox",
+            "console",
+            "sakura",
+            "roxterm",
+            "cool-retro-term",
+            "screen",
+            "tmux",
+            "dash",
+            "ksh",
+            "tcsh",
+            "csh",
+            "ssh",
+            "remmina",
+            "vinagre",
+            "connections",
+            "krdc",
+            "vncviewer",
+            "virt-manager",
+            "virt-viewer",
+            "remote-viewer",
+            "boxes",
+            "virtualbox",
+            "virtualboxvm",
+        ],
+    ),
+    (
+        "a password manager or a keyring",
+        &[
+            "seahorse",
+            "keysmith",
+            "kgpg",
+            "secrets",
+            "gopass",
+            "qtpass",
+            "kwalletmanager",
+            "kwalletd",
+            "gnome-keyring-daemon",
+            "gcr-prompter",
+            "gcr-viewer",
+            "ksecretd",
+        ],
+    ),
+    (
+        "a part of the system that grants rights or changes settings",
+        &[
+            "pkexec",
+            "pkttyagent",
+            "lxpolkit",
+            "lxqt-policykit-agent",
+            "gksu",
+            "kdesu",
+            "sudo",
+            "gnome-shell",
+            "plasmashell",
+            "kwin_x11",
+            "kwin_wayland",
+            "mutter",
+            "xfwm4",
+            "xfce4-panel",
+            "xfdesktop",
+            "cinnamon",
+            "mate-panel",
+            "lxqt-panel",
+            "budgie-panel",
+            "gnome-session-binary",
+            "ksmserver",
+            "gnome-screensaver",
+            "light-locker",
+            "xscreensaver",
+            "swaylock",
+            "gdm-greeter",
+            "sddm-greeter",
+            "gnome-control-center",
+            "systemsettings",
+            "kcmshell",
+            "mate-control-center",
+            "unity-control-center",
+            "cinnamon-settings",
+            "nm-connection-editor",
+            "dconf-editor",
+            "tweaks",
+            "gnome-tweaks",
+            "users-admin",
+            "gparted",
+            "disks",
+            "gnome-disks",
+            "partitionmanager",
+            "gnome-system-monitor",
+            "ksysguard",
+            "plasma-systemmonitor",
+            "systemmonitor",
+            "xfce4-taskmanager",
+            "software-properties-gtk",
+            "software-properties-qt",
+            "firewall-config",
+            "gufw",
+            "timeshift",
+            "timeshift-gtk",
+            "deja-dup",
+            "logs",
+            "gnome-logs",
+            "accerciser",
+        ],
+    ),
+    (
+        "a file manager or a program that starts others",
+        &[
+            "nautilus",
+            "dolphin",
+            "thunar",
+            "nemo",
+            "caja",
+            "pcmanfm",
+            "pcmanfm-qt",
+            "krusader",
+            "spacefm",
+            "file-roller",
+            "fileroller",
+            "ark",
+            "engrampa",
+            "xarchiver",
+            "ulauncher",
+            "albert",
+            "krunner",
+            "rofi",
+            "wofi",
+            "kupfer",
+            "xfce4-appfinder",
+            "plank",
+            "latte-dock",
+            "waybar",
+            "polybar",
+        ],
+    ),
+    (
+        "a store or an installer",
+        &[
+            "gnome-software",
+            "software",
+            "plasma-discover",
+            "discover",
+            "snap-store",
+            "synaptic",
+            "pamac-manager",
+            "gdebi-gtk",
+            "flatpak",
+            "bauh",
+            "ubiquity",
+            "update-manager",
+            "packagekitd",
+            "appimagelauncher",
+            "octopi",
+            "dnfdragora",
+        ],
+    ),
+    (
+        "a browser; the browser_* tools have their own",
+        &[
+            "firefox-bin",
+            "firefox-esr",
+            "google-chrome",
+            "chromium-browser",
+            "microsoft-edge",
+            "epiphany",
+            "epiphany-browser",
+            "konqueror",
+            "angelfish",
+            "brave-browser",
+        ],
+    ),
+    (
+        "a tool that can run commands or change code",
+        &[
+            "gedit",
+            "builder",
+            "gnome-builder",
+            "kdevelop",
+            "bluefish",
+            "thonny",
+            "idle",
+        ],
+    ),
+    (
+        "an app for the camera or the microphone",
+        &[
+            "cheese",
+            "snapshot",
+            "guvcview",
+            "kamoso",
+            "gnome-sound-recorder",
+            "soundrecorder",
+        ],
+    ),
+];
+
+/// Words that give a Linux program away whatever it is called exactly.
+const LINUX_NAME_PARTS: &[(&str, &str)] = &[
+    ("terminal", "a terminal or a window to another computer"),
+    (
+        "askpass",
+        "a part of the system that grants rights or changes settings",
+    ),
+    ("pinentry", "a password manager or a keyring"),
+    (
+        "polkit",
+        "a part of the system that grants rights or changes settings",
+    ),
+    (
+        "authentication-agent",
+        "a part of the system that grants rights or changes settings",
+    ),
+    (
+        "policykit",
+        "a part of the system that grants rights or changes settings",
+    ),
+    ("keyring", "a password manager or a keyring"),
+    ("wallet", "a password manager or a keyring"),
+    ("password", "a password manager"),
+    (
+        "settings",
+        "a part of the system that grants rights or changes settings",
+    ),
+    (
+        "greeter",
+        "a part of the system that grants rights or changes settings",
+    ),
+    ("installer", "a store or an installer"),
+    (
+        "xdg-",
+        "a sandboxed or desktop part that Forge cannot tell apart",
+    ),
+];
+
+/// What a Linux path says by itself: a program replaced since it started has another path,
+/// and a runtime's path says nothing about what it runs.
+fn linux_runtime(exe: &Path) -> Option<&'static str> {
+    let exe = exe.to_string_lossy();
+    if !exe.starts_with('/') {
+        return None;
+    }
+    if exe.ends_with(" (deleted)") {
+        return Some("a program that was updated while it runs; restart the app first");
+    }
+    let name = exe.rsplit('/').next().unwrap_or_default().to_lowercase();
+    let runtime = ["electron", "mono", "ld-", "wine"]
+        .iter()
+        .any(|start| name.starts_with(start))
+        || matches!(name.as_str(), "java" | "busybox");
+    runtime.then_some("a program run by a general runtime, so Forge cannot tell what it is")
+}
+
+/// The ways one program is named: without its file ending, by the last part of a reverse-DNS
+/// name, without its version and without what a package adds.
+fn linux_forms(name: &str) -> Vec<String> {
+    let mut name = name.to_lowercase();
+    for ending in [
+        ".appimage",
+        ".py",
+        ".exe",
+        ".jar",
+        ".pl",
+        ".rb",
+        ".js",
+        ".mjs",
+        ".cjs",
+        ".sh",
+        ".lua",
+    ] {
+        if let Some(bare) = name.strip_suffix(ending) {
+            name = bare.to_owned();
+        }
+    }
+    let last = name.rsplit('.').next().unwrap_or_default().to_owned();
+    let mut forms = vec![name, last];
+    let mut n = 0;
+    while n < forms.len() {
+        let form = forms[n].clone();
+        n += 1;
+        let unversioned = form
+            .trim_end_matches(|c: char| c.is_ascii_digit() || c == '.')
+            .trim_end_matches('-')
+            .to_owned();
+        let unpackaged = ["-bin", "-stable", "-browser", "-beta", "-nightly", "-esr"]
+            .iter()
+            .find_map(|added| form.strip_suffix(added))
+            .map(str::to_owned);
+        for next in [Some(unversioned), unpackaged].into_iter().flatten() {
+            if !next.is_empty() && !forms.contains(&next) {
+                forms.push(next);
+            }
+        }
+    }
+    forms
+}
+
+fn linux_listed(name: &str) -> Option<&'static str> {
+    let name = name.to_lowercase();
+    for form in &linux_forms(&name) {
+        let form = form.as_str();
+        if let Some(what) = listed(form) {
+            return Some(what);
+        }
+        if let Some((what, _)) = LINUX_PROGRAMS
+            .iter()
+            .find(|(_, names)| names.contains(&form))
+        {
+            return Some(what);
+        }
+    }
+    LINUX_NAME_PARTS
+        .iter()
+        .find(|(part, _)| name.contains(part))
+        .map(|(_, what)| *what)
+}
+
 fn stem(path: &Path) -> String {
     path.file_stem()
         .map(|stem| stem.to_string_lossy().trim().to_lowercase())
@@ -612,6 +948,9 @@ pub fn app_refusal(app: &PcApp, own: Option<&Path>) -> Option<&'static str> {
     if app.opens_links {
         return Some("registered on this PC to open web links");
     }
+    if let Some(what) = app.refused.or_else(|| linux_runtime(&app.id.exe)) {
+        return Some(what);
+    }
     let original = app
         .original
         .as_deref()
@@ -622,6 +961,17 @@ pub fn app_refusal(app: &PcApp, own: Option<&Path>) -> Option<&'static str> {
     }
     if let Some(what) = listed(&name).or_else(|| listed(&original)) {
         return Some(what);
+    }
+    let exe = app.id.exe.to_string_lossy();
+    if exe.starts_with('/') {
+        let names = [
+            exe.rsplit('/').next(),
+            app.original.as_deref(),
+            Some(app.name.as_str()),
+        ];
+        if let Some(what) = names.into_iter().flatten().find_map(linux_listed) {
+            return Some(what);
+        }
     }
     if in_the_windows_folder(&app.id.exe) && !FINE_IN_THE_WINDOWS_FOLDER.contains(&name.as_str()) {
         return Some("a part of Windows");

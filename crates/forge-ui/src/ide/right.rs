@@ -143,6 +143,8 @@ fn agent_panel(ui: &mut Ui, theme: &Theme, state: &mut AgentState, rect: Rect) -
     );
     let project_root = state.project.as_ref().map(|project| project.root.clone());
     let mut reveal = None;
+    let mut lesson_calls = Vec::new();
+    let mut skill_asks = Vec::new();
     state.ui_for(session_id);
     let heads_env = state
         .heads
@@ -191,6 +193,8 @@ fn agent_panel(ui: &mut Ui, theme: &Theme, state: &mut AgentState, rect: Rect) -
                             head: Some(head),
                         });
                     }
+                    TranscriptAction::Lesson(call) => lesson_calls.push(call),
+                    TranscriptAction::TurnOnSkills(gaps) => skill_asks.push(gaps),
                 }
             }
         }
@@ -198,6 +202,8 @@ fn agent_panel(ui: &mut Ui, theme: &Theme, state: &mut AgentState, rect: Rect) -
     if reveal.is_some() {
         state.pending_reveal = reveal;
     }
+    state.lesson_calls.extend(lesson_calls);
+    state.skill_calls.asks.extend(skill_asks);
 
     let mut composer_ui = ui.new_child(
         egui::UiBuilder::new()

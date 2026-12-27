@@ -296,7 +296,7 @@ fn save(root: &Path, target: &Folder, names: &BTreeSet<String>) -> Result<Saved,
             ],
             &found.text,
         );
-        match write_file(target, Kind::Skill, name, &content, None) {
+        match write_file(target, Kind::Skill, name, &content, None, true) {
             Ok(rev) => saved.push((name.clone(), rev)),
             Err(refusal) => skipped.push(Candidate::refused(name, &why(&refusal)).entry()),
         }

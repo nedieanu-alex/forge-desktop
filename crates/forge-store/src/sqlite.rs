@@ -7,6 +7,7 @@ use forge_core::agent::{
     AgentMode, EffortLevel, ModelId, SessionPatch, SessionRow, SessionSettings, SessionStatus,
     StartTurn, TurnCompletion, TurnId, TurnRow,
 };
+use forge_core::brain::{BrainScope, Change, Lesson, LessonId, Outcome};
 use forge_core::engine::{EngineKind, ResumeToken, TurnEnd};
 use forge_core::hydra::{
     EngineSpec, HeadId, HeadPatch, HeadRecord, HeadSlug, NewHead, NewNotice, Notice, NoticeId,
@@ -25,6 +26,7 @@ use forge_core::{
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
+use crate::brain;
 use crate::migrate::{MIGRATIONS, current_version, latest_version, migrate};
 use crate::{
     ApprovalRuleRecord, ArtifactEditRecord, AuditFinish, AuditRecord, BoardRev, FindingRecord,
@@ -929,6 +931,18 @@ impl Store for SqliteStore {
             "DELETE FROM kv WHERE key = ?1",
             params![forge_core::question::question_key(session)],
         )?;
+        for key in ["brain.context.", "brain.outside.", "brain.moment."] {
+            tx.execute(
+                "DELETE FROM kv WHERE key = ?1",
+                params![format!("{key}{}", session.0)],
+            )?;
+        }
+        for table in ["brain_given", "brain_reports"] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE session_id = ?1"),
+                params![session.0],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -1458,6 +1472,67 @@ impl Store for SqliteStore {
             params![brief, session.0, was],
         )?;
         Ok(changed == 1)
+    }
+
+    fn brain_lesson(&self, id: LessonId) -> Result<Option<Lesson>, StoreError> {
+        brain::lesson(&*self.lock()?, id)
+    }
+
+    fn brain_lessons(&self, scope: BrainScope) -> Result<Vec<Lesson>, StoreError> {
+        brain::lessons(&*self.lock()?, scope)
+    }
+
+    fn brain_insert(&self, lesson: &Lesson) -> Result<LessonId, StoreError> {
+        brain::insert(&*self.lock()?, lesson)
+    }
+
+    fn brain_forgive(&self, id: LessonId) -> Result<(), StoreError> {
+        brain::forgive(&*self.lock()?, id)
+    }
+
+    fn brain_update(&self, lesson: &Lesson) -> Result<(), StoreError> {
+        brain::update(&*self.lock()?, lesson)
+    }
+
+    fn brain_delete(&self, id: LessonId) -> Result<(), StoreError> {
+        brain::delete(&*self.lock()?, id)
+    }
+
+    fn brain_log(&self, change: &Change) -> Result<(), StoreError> {
+        brain::log(&*self.lock()?, change)
+    }
+
+    fn brain_changes(&self, scope: BrainScope, limit: usize) -> Result<Vec<Change>, StoreError> {
+        brain::changes(&*self.lock()?, scope, limit)
+    }
+
+    fn brain_give(
+        &self,
+        session: SessionId,
+        turn: u32,
+        ids: &[LessonId],
+        at_ms: UnixMs,
+    ) -> Result<(), StoreError> {
+        brain::give(&*self.lock()?, session, turn, ids, at_ms)
+    }
+
+    fn brain_given(&self, session: SessionId, from: u32) -> Result<Vec<LessonId>, StoreError> {
+        brain::given(&*self.lock()?, session, from)
+    }
+
+    fn brain_report(
+        &self,
+        id: LessonId,
+        session: SessionId,
+        turn: u32,
+        outcome: Outcome,
+        at_ms: UnixMs,
+    ) -> Result<Option<Lesson>, StoreError> {
+        brain::report(&*self.lock()?, id, session, turn, outcome, at_ms)
+    }
+
+    fn brain_totals(&self, scope: BrainScope, since: UnixMs) -> Result<(u32, u32), StoreError> {
+        brain::totals(&*self.lock()?, scope, since)
     }
 
     fn put_verify_run(&self, run: &VerifyRunRecord) -> Result<i64, StoreError> {

@@ -1,3 +1,5 @@
+mod builtin;
+
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -5,19 +7,25 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use egui::{ColorImage, Context, SizeHint, TextureHandle, TextureOptions};
+use egui::emath::GuiRounding as _;
+use egui::{ColorImage, Context, Painter, Pos2, Rect, SizeHint, TextureHandle, TextureOptions};
 use forge_core::ipc::PersonTarget;
 use forge_core::ipc_m8::{ThemeCall, ThemeReply};
 use forge_core::ipc_settings::SettingsView;
+use forge_core::settings::{APPEARANCE_ICONS, ICONS_FORGE, ICONS_NONE};
 use forge_core::views_m8::IconSetView;
 use serde_json::json;
 
 use crate::agent::port::decode_view;
 use crate::agent::{AgentPort, PortCommandId, PortEvent, PortOperation, PortOutcome};
+use crate::theme::{IMAGE_UNTINTED, Theme};
+pub use builtin::Glyph;
 
 const MAX_SVG_BYTES: u64 = 256 * 1024;
-const SETTING_KEY: &str = "appearance.icons";
-const NO_SET: &str = "none";
+const DEFAULT_KEY: &str = "default";
+// A NUL cannot come from a set's JSON keys by accident, so these never shadow one.
+const FOLDER_KEY: &str = "\0folder";
+const FOLDER_OPEN_KEY: &str = "\0folder-open";
 const RECHECK: Duration = Duration::from_secs(4);
 
 struct Set {
@@ -25,6 +33,23 @@ struct Set {
     files: BTreeMap<String, PathBuf>,
     suffixes: BTreeMap<String, String>,
     stems: BTreeMap<String, String>,
+    folder: Option<PathBuf>,
+    folder_open: Option<PathBuf>,
+}
+
+enum Mode {
+    /// The choice is not read yet: rows keep the room and draw nothing.
+    Unread,
+    Forge,
+    Off,
+    Set(Set),
+}
+
+/// What a row shows an icon for.
+#[derive(Clone, Copy, Debug)]
+pub enum Entry<'a> {
+    File(&'a str),
+    Folder { open: bool },
 }
 
 enum Slot {
@@ -33,25 +58,36 @@ enum Slot {
     Failed,
 }
 
+enum Id {
+    Set(String),
+    Forge(Glyph),
+}
+
+enum Source {
+    File(PathBuf),
+    BuiltIn(&'static [u8]),
+}
+
 struct Job {
     generation: u64,
-    key: String,
-    path: PathBuf,
+    id: Id,
+    source: Source,
     px: u32,
     ctx: Context,
 }
 
 struct Done {
     generation: u64,
-    key: String,
+    id: Id,
     px: u32,
     image: Option<ColorImage>,
 }
 
 struct State {
-    set: Option<Set>,
+    mode: Mode,
     generation: u64,
-    slots: HashMap<u32, HashMap<String, Slot>>,
+    set_slots: HashMap<u32, HashMap<String, Slot>>,
+    forge_slots: HashMap<(Glyph, u32), Slot>,
     jobs: Option<Sender<Job>>,
     done_tx: Sender<Done>,
     done_rx: Receiver<Done>,
@@ -69,9 +105,10 @@ impl Default for FileIcons {
         let loads = Arc::new(AtomicUsize::new(0));
         Self {
             state: Mutex::new(State {
-                set: None,
+                mode: Mode::Unread,
                 generation: 0,
-                slots: HashMap::new(),
+                set_slots: HashMap::new(),
+                forge_slots: HashMap::new(),
                 jobs: None,
                 done_tx,
                 done_rx,
@@ -82,91 +119,214 @@ impl Default for FileIcons {
     }
 }
 
+impl std::fmt::Debug for FileIcons {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileIcons").finish_non_exhaustive()
+    }
+}
+
 impl FileIcons {
     fn lock(&self) -> Option<MutexGuard<'_, State>> {
         self.state.lock().ok()
     }
 
+    /// False only with `appearance.icons` set to `none`.
     pub fn is_active(&self) -> bool {
-        self.lock().is_some_and(|state| state.set.is_some())
+        self.lock()
+            .is_some_and(|state| !matches!(state.mode, Mode::Off))
+    }
+
+    /// Whether folders get an icon too: an imported set may name none.
+    pub fn has_folders(&self) -> bool {
+        self.lock().is_some_and(|state| match &state.mode {
+            Mode::Unread | Mode::Forge => true,
+            Mode::Off => false,
+            Mode::Set(set) => set.folder.is_some() || set.folder_open.is_some(),
+        })
     }
 
     pub fn loads(&self) -> usize {
         self.loads.load(Ordering::Relaxed)
     }
 
-    pub fn set_view(&self, view: Option<IconSetView>) {
-        let root = view.as_ref().and_then(common_root);
-        self.set_view_in(view, root);
+    pub fn use_forge(&self) {
+        if let Some(mut state) = self.lock()
+            && !matches!(state.mode, Mode::Forge)
+        {
+            state.switch(Mode::Forge);
+        }
     }
 
-    pub fn set_view_in(&self, view: Option<IconSetView>, root: Option<PathBuf>) {
+    pub fn use_none(&self) {
+        if let Some(mut state) = self.lock()
+            && !matches!(state.mode, Mode::Off)
+        {
+            state.switch(Mode::Off);
+        }
+    }
+
+    pub fn use_set(&self, view: IconSetView) {
+        let root = common_root(&view);
+        self.use_set_in(view, root);
+    }
+
+    /// A set with no usable file in it leaves Forge's own icons on.
+    pub fn use_set_in(&self, view: IconSetView, root: Option<PathBuf>) {
         let Some(mut state) = self.lock() else {
             return;
         };
-        state.generation = state.generation.wrapping_add(1);
-        state.slots.clear();
-        state.set = match (view, root) {
-            (Some(view), Some(root)) => Some(Set {
+        state.switch(match root {
+            Some(root) => Mode::Set(Set {
                 root,
                 files: view.files,
                 suffixes: view.suffixes,
                 stems: view.stems,
+                folder: view.folder,
+                folder_open: view.folder_open,
             }),
-            _ => None,
-        };
+            None => Mode::Forge,
+        });
     }
 
-    pub fn texture_for(&self, ctx: &Context, file_name: &str, size: f32) -> Option<TextureHandle> {
+    /// Draws the icon with its left edge at `at.x`, centred on `at.y`, on whole pixels.
+    /// Nothing is drawn while it is still loading.
+    pub fn paint(
+        &self,
+        painter: &Painter,
+        theme: &Theme,
+        entry: Entry<'_>,
+        at: Pos2,
+        size: f32,
+        dim: bool,
+    ) {
+        let ctx = painter.ctx();
+        let scale = ctx.pixels_per_point();
+        let px = pixels(size, scale);
+        let Some(mut state) = self.lock() else {
+            return;
+        };
+        let Some((texture, glyph)) = state.find(ctx, entry, px) else {
+            return;
+        };
+        let tint = match glyph {
+            Some(_) if dim => theme.colors.text_disabled,
+            Some(glyph) => glyph.tint(theme),
+            None if dim => IMAGE_UNTINTED.gamma_multiply(0.5),
+            None => IMAGE_UNTINTED,
+        };
+        let side = px as f32 / scale;
+        let min = Pos2::new(at.x, at.y - side / 2.0).round_to_pixels(scale);
+        painter.image(
+            texture,
+            Rect::from_min_size(min, egui::vec2(side, side)),
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            tint,
+        );
+    }
+
+    pub fn texture_for(
+        &self,
+        ctx: &Context,
+        file_name: &str,
+        size: f32,
+    ) -> Option<egui::TextureId> {
+        let px = pixels(size, ctx.pixels_per_point());
         let mut state = self.lock()?;
-        state.drain(ctx);
-        let px = (size * ctx.pixels_per_point()).round().max(1.0) as u32;
-        let (key, path) = {
-            let set = state.set.as_ref()?;
-            let key = set.key_for(file_name)?;
-            let path = set.path_of(key)?;
-            (key.to_owned(), path)
-        };
-        match state.slots.get(&px).and_then(|slots| slots.get(&key)) {
-            Some(Slot::Ready(texture)) => return Some(texture.clone()),
-            Some(Slot::Loading | Slot::Failed) => return None,
-            None => {}
-        }
         state
-            .slots
-            .entry(px)
-            .or_default()
-            .insert(key.clone(), Slot::Loading);
-        let job = Job {
-            generation: state.generation,
-            key,
-            path,
-            px,
-            ctx: ctx.clone(),
-        };
-        state.submit(job);
-        None
+            .find(ctx, Entry::File(file_name), px)
+            .map(|(texture, _)| texture)
     }
 }
 
+fn pixels(size: f32, scale: f32) -> u32 {
+    (size * scale).round().max(1.0) as u32
+}
+
 impl State {
+    fn switch(&mut self, mode: Mode) {
+        self.generation = self.generation.wrapping_add(1);
+        self.set_slots.clear();
+        self.mode = mode;
+    }
+
+    /// The texture, and the glyph when it is one of Forge's own. Asks the loader for a missing
+    /// one; a frame that finds it loaded allocates nothing.
+    fn find(
+        &mut self,
+        ctx: &Context,
+        entry: Entry<'_>,
+        px: u32,
+    ) -> Option<(egui::TextureId, Option<Glyph>)> {
+        self.drain(ctx);
+        let (id, source) = match &self.mode {
+            Mode::Unread | Mode::Off => return None,
+            Mode::Forge => {
+                let glyph = match entry {
+                    Entry::File(name) => Glyph::for_file(name),
+                    Entry::Folder { open: false } => Glyph::Folder,
+                    Entry::Folder { open: true } => Glyph::FolderOpen,
+                };
+                match self.forge_slots.get(&(glyph, px)) {
+                    Some(Slot::Ready(texture)) => return Some((texture.id(), Some(glyph))),
+                    Some(Slot::Loading | Slot::Failed) => return None,
+                    None => {}
+                }
+                self.forge_slots.insert((glyph, px), Slot::Loading);
+                (Id::Forge(glyph), Source::BuiltIn(glyph.svg()))
+            }
+            Mode::Set(set) => {
+                let key = match entry {
+                    Entry::File(name) => set.key_for(name)?,
+                    Entry::Folder { open: false } => FOLDER_KEY,
+                    Entry::Folder { open: true } => FOLDER_OPEN_KEY,
+                };
+                match self.set_slots.get(&px).and_then(|slots| slots.get(key)) {
+                    Some(Slot::Ready(texture)) => return Some((texture.id(), None)),
+                    Some(Slot::Loading | Slot::Failed) => return None,
+                    None => {}
+                }
+                let slots = self.set_slots.entry(px).or_default();
+                let Some(path) = set.path_of(key) else {
+                    slots.insert(key.to_owned(), Slot::Failed);
+                    return None;
+                };
+                slots.insert(key.to_owned(), Slot::Loading);
+                (Id::Set(key.to_owned()), Source::File(path))
+            }
+        };
+        let job = Job {
+            generation: self.generation,
+            id,
+            source,
+            px,
+            ctx: ctx.clone(),
+        };
+        self.submit(job);
+        None
+    }
+
     fn drain(&mut self, ctx: &Context) {
         while let Ok(done) = self.done_rx.try_recv() {
-            if done.generation != self.generation {
+            if matches!(done.id, Id::Set(_)) && done.generation != self.generation {
                 continue;
             }
-            let slot = match done.image {
-                Some(image) => Slot::Ready(ctx.load_texture(
-                    format!("file-icon:{}:{}", done.key, done.px),
-                    image,
-                    TextureOptions::LINEAR,
-                )),
-                None => Slot::Failed,
+            let load = |name: String, image| {
+                Slot::Ready(ctx.load_texture(name, image, TextureOptions::LINEAR))
             };
-            self.slots
-                .entry(done.px)
-                .or_default()
-                .insert(done.key, slot);
+            match done.id {
+                Id::Set(key) => {
+                    let slot = done.image.map_or(Slot::Failed, |image| {
+                        load(format!("file-icon:{key}:{}", done.px), image)
+                    });
+                    self.set_slots.entry(done.px).or_default().insert(key, slot);
+                }
+                Id::Forge(glyph) => {
+                    let slot = done.image.map_or(Slot::Failed, |image| {
+                        load(format!("file-icon:forge:{glyph:?}:{}", done.px), image)
+                    });
+                    self.forge_slots.insert((glyph, done.px), slot);
+                }
+            }
         }
     }
 
@@ -192,10 +352,13 @@ impl State {
 fn run_loader(jobs: &Receiver<Job>, done: &Sender<Done>, loads: &AtomicUsize) {
     while let Ok(job) = jobs.recv() {
         loads.fetch_add(1, Ordering::Relaxed);
-        let image = rasterise(&job.path, job.px);
+        let image = match &job.source {
+            Source::File(path) => read_capped(path).and_then(|bytes| rasterise(&bytes, job.px)),
+            Source::BuiltIn(bytes) => rasterise(bytes, job.px),
+        };
         let _ = done.send(Done {
             generation: job.generation,
-            key: job.key,
+            id: job.id,
             px: job.px,
             image,
         });
@@ -203,14 +366,17 @@ fn run_loader(jobs: &Receiver<Job>, done: &Sender<Done>, loads: &AtomicUsize) {
     }
 }
 
-fn rasterise(path: &Path, px: u32) -> Option<ColorImage> {
+fn read_capped(path: &Path) -> Option<Vec<u8>> {
     let length = std::fs::metadata(path).ok()?.len();
     if length > MAX_SVG_BYTES {
         return None;
     }
-    let bytes = std::fs::read(path).ok()?;
+    std::fs::read(path).ok()
+}
+
+fn rasterise(bytes: &[u8], px: u32) -> Option<ColorImage> {
     egui_extras::image::load_svg_bytes_with_size(
-        &bytes,
+        bytes,
         SizeHint::Size {
             width: px,
             height: px,
@@ -239,11 +405,17 @@ impl Set {
             }
             rest = tail;
         }
-        None
+        self.files
+            .get_key_value(DEFAULT_KEY)
+            .map(|(key, _)| key.as_str())
     }
 
     fn path_of(&self, key: &str) -> Option<PathBuf> {
-        let path = self.files.get(key)?;
+        let path = match key {
+            FOLDER_KEY => self.folder.as_ref()?,
+            FOLDER_OPEN_KEY => self.folder_open.as_ref().or(self.folder.as_ref())?,
+            _ => self.files.get(key)?,
+        };
         let inside = path.starts_with(&self.root)
             && path
                 .components()
@@ -257,7 +429,11 @@ impl Set {
 }
 
 fn common_root(view: &IconSetView) -> Option<PathBuf> {
-    let mut paths = view.files.values();
+    let mut paths = view
+        .files
+        .values()
+        .chain(&view.folder)
+        .chain(&view.folder_open);
     let mut root = paths.next()?.parent()?.to_path_buf();
     for path in paths {
         while !path.starts_with(&root) {
@@ -321,40 +497,43 @@ impl IconFeed {
                 let name = view
                     .rows
                     .iter()
-                    .find(|row| row.key == SETTING_KEY)
+                    .find(|row| row.key == APPEARANCE_ICONS)
                     .and_then(|row| row.value.as_str())
-                    .filter(|name| !name.is_empty() && *name != NO_SET)
-                    .map(str::to_owned);
+                    .unwrap_or(ICONS_FORGE);
                 self.follow(name, port, icons);
             }
             Ask::Set(name) => match result {
                 Ok(PortOutcome::Themes {
                     reply: ThemeReply::IconSet(view),
                 }) => {
-                    icons.set_view(Some(view.clone()));
+                    icons.use_set(view.clone());
                     self.loaded = Some(name);
                 }
                 _ => {
-                    icons.set_view(None);
+                    icons.use_forge();
                     self.loaded = None;
                 }
             },
         }
     }
 
-    fn follow(&mut self, name: Option<String>, port: &mut dyn AgentPort, icons: &FileIcons) {
+    fn follow(&mut self, name: &str, port: &mut dyn AgentPort, icons: &FileIcons) {
         match name {
-            None => {
-                if self.loaded.take().is_some() || icons.is_active() {
-                    icons.set_view(None);
-                }
+            ICONS_NONE => {
+                self.loaded = None;
+                icons.use_none();
             }
-            Some(name) => {
+            ICONS_FORGE | "" => {
+                self.loaded = None;
+                icons.use_forge();
+            }
+            name => {
                 let in_flight = self
                     .pending
                     .values()
-                    .any(|ask| matches!(ask, Ask::Set(asked) if *asked == name));
-                if self.loaded.as_deref() != Some(&name) && !in_flight {
+                    .any(|ask| matches!(ask, Ask::Set(asked) if asked == name));
+                if self.loaded.as_deref() != Some(name) && !in_flight {
+                    let name = name.to_owned();
                     let id = port.themes(ThemeCall::IconSet { name: name.clone() });
                     self.pending.insert(id, Ask::Set(name));
                 }

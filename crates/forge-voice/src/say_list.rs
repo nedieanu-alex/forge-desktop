@@ -1,5 +1,6 @@
 use crate::speaker::VoiceInfo;
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub(crate) fn parse(listing: &str) -> Vec<VoiceInfo> {
     listing
         .lines()

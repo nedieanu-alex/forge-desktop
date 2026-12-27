@@ -1064,21 +1064,31 @@ async fn durable_worker(
             }
             continue;
         }
-        loop {
+        let mut project_check = tokio::time::interval(PROJECT_POLL);
+        let moved = loop {
             tokio::select! {
                 changed = shutdown.changed() => {
                     if changed.is_err() || *shutdown.borrow() {
                         return;
                     }
                 }
+                _ = project_check.tick() => {
+                    if state.project() != Some(project) {
+                        break true;
+                    }
+                }
                 event = client.next_event() => {
-                    let Ok((_sub, event)) = event else { break; };
+                    let Ok((_sub, event)) = event else { break false; };
                     last_seq = Some(event.seq);
                     if durable_browser_project(&event) == Some(project) {
                         let _ = refresh_tx.try_send(LinkCommand::RefreshView);
                     }
                 }
             }
+        };
+        if moved {
+            let _ = refresh_tx.try_send(LinkCommand::RefreshView);
+            continue;
         }
         if backoff_after_disconnect(&mut backoff, connected_at, &mut shutdown).await {
             return;

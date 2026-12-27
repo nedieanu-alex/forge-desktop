@@ -36,6 +36,8 @@ pub struct Btn<'a> {
     selected: Option<bool>,
     icon: Option<Icon>,
     height: Option<f32>,
+    name: Option<&'a str>,
+    lead: Option<Icon>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,6 +174,7 @@ impl egui::Widget for Push<'_> {
 impl<'a> Btn<'a> {
     pub fn new(id: &'a str, label: &'a str) -> Self {
         Btn {
+            name: None,
             height: None,
             id,
             label,
@@ -183,6 +186,7 @@ impl<'a> Btn<'a> {
             width: None,
             selected: None,
             icon: None,
+            lead: None,
         }
     }
 
@@ -205,6 +209,18 @@ impl<'a> Btn<'a> {
 
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// An icon before the label.
+    pub fn lead(mut self, icon: Icon) -> Self {
+        self.lead = Some(icon);
+        self
+    }
+
+    /// The name a screen reader and an agent get, where the label alone says too little.
+    pub fn named(mut self, name: &'a str) -> Self {
+        self.name = Some(name);
         self
     }
 
@@ -264,7 +280,10 @@ impl<'a> Btn<'a> {
         } else {
             theme.space.s14
         };
-        text_width(ui, self.label, self.font(theme)) + pad * 2.0
+        let lead = self
+            .lead
+            .map_or(0.0, |_| theme.sizes.icon_small + theme.space.s6);
+        text_width(ui, self.label, self.font(theme)) + pad * 2.0 + lead
     }
 
     pub fn clicked(self, ui: &mut Ui, theme: &Theme) -> bool {
@@ -298,8 +317,20 @@ impl<'a> Btn<'a> {
                 );
             }
             None => {
+                let mut middle = rect.center();
+                if let Some(icon) = self.lead {
+                    let side = theme.sizes.icon_small;
+                    let text = text_width(ui, self.label, self.font(theme));
+                    let left = rect.center().x - (side + theme.space.s6 + text) / 2.0;
+                    let at = Rect::from_center_size(
+                        pos2(left + side / 2.0, rect.center().y),
+                        vec2(side, side),
+                    );
+                    icon.paint(ui, at, ink);
+                    middle.x = left + side + theme.space.s6 + text / 2.0;
+                }
                 ui.painter().text(
-                    rect.center(),
+                    middle,
                     Align2::CENTER_CENTER,
                     self.label,
                     self.font(theme),
@@ -307,7 +338,7 @@ impl<'a> Btn<'a> {
                 );
             }
         }
-        let mut control = AgentControl::button(self.id, self.label);
+        let mut control = AgentControl::button(self.id, self.name.unwrap_or(self.label));
         if let Some(on) = self.selected {
             control = control.selected(on);
         }
@@ -544,6 +575,8 @@ pub struct Dropdown<'a> {
     width: Option<f32>,
     protected: bool,
     focus: bool,
+    fixed: bool,
+    height: Option<f32>,
 }
 
 impl<'a> Dropdown<'a> {
@@ -556,7 +589,21 @@ impl<'a> Dropdown<'a> {
             width: None,
             protected: false,
             focus: false,
+            fixed: false,
+            height: None,
         }
+    }
+
+    /// Exactly this wide: a label that does not fit is cut short.
+    pub fn fixed(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self.fixed = true;
+        self
+    }
+
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = Some(height);
+        self
     }
 
     pub fn focus(mut self, focus: bool) -> Self {
@@ -609,14 +656,19 @@ impl<'a> Dropdown<'a> {
             + pad * 2.0
             + theme.space.s6
             + dot.map_or(0.0, |_| dot_w);
-        let width = self.width.unwrap_or(natural).max(natural);
+        let width = if self.fixed {
+            self.width.unwrap_or(natural)
+        } else {
+            self.width.unwrap_or(natural).max(natural)
+        };
         let enabled = self.off.is_none();
         let sense = if enabled {
             Sense::click()
         } else {
             Sense::hover()
         };
-        let (rect, response) = ui.allocate_exact_size(vec2(width, theme.sizes.button), sense);
+        let height = self.height.unwrap_or(theme.sizes.button);
+        let (rect, response) = ui.allocate_exact_size(vec2(width, height), sense);
         let state = enabled.then(|| interaction(&response));
         paint_face(ui.painter(), theme, rect, face(theme, Tone::Plain, state));
         let ink = if enabled { c.text } else { disabled_ink(theme) };
@@ -629,11 +681,11 @@ impl<'a> Dropdown<'a> {
             );
             x += dot_w;
         }
-        ui.painter().text(
-            pos2(x, rect.center().y),
-            Align2::LEFT_CENTER,
-            label,
-            font.clone(),
+        let room = rect.right() - pad - chevron - theme.space.s6 - x;
+        let galley = elided(ui, label, font.clone(), ink, room);
+        ui.painter().galley(
+            pos2(x, rect.center().y - galley.size().y / 2.0),
+            galley,
             ink,
         );
         CHEVRON_DOWN.paint(
@@ -844,6 +896,49 @@ pub fn switch(
     Switch::new(id, label, on).off(off).show(ui, theme)
 }
 
+/// The square of a checkbox, with its tick.
+pub fn paint_check(
+    ui: &Ui,
+    theme: &Theme,
+    boxed: Rect,
+    on: bool,
+    enabled: bool,
+    response: &Response,
+) {
+    let c = theme.colors;
+    let side = boxed.width();
+    let hot = enabled && response.hovered();
+    let fill = if on && enabled {
+        c.primary_bg
+    } else if enabled && response.is_pointer_button_down_on() {
+        c.selected
+    } else if hot {
+        c.hover
+    } else {
+        c.surface
+    };
+    let edge = if hot { c.text_muted } else { c.text_disabled };
+    ui.painter().rect(
+        boxed,
+        CornerRadius::same(theme.radii.r6 / 2),
+        fill,
+        Stroke::new(1.0, if enabled { edge } else { c.selected }),
+        StrokeKind::Inside,
+    );
+    if on {
+        let tick = if enabled {
+            c.primary_text
+        } else {
+            c.text_muted
+        };
+        let at = |x: f32, y: f32| pos2(boxed.left() + side * x, boxed.top() + side * y);
+        ui.painter().add(Shape::line(
+            vec![at(0.25, 0.55), at(0.43, 0.72), at(0.76, 0.3)],
+            Stroke::new(1.5, tick),
+        ));
+    }
+}
+
 pub struct Check<'a> {
     id: &'a str,
     label: &'a str,
@@ -930,36 +1025,7 @@ impl<'a> Check<'a> {
             pos2(rect.left(), rect.center().y - side / 2.0),
             vec2(side, side),
         );
-        let hot = enabled && response.hovered();
-        let fill = if self.on && enabled {
-            c.primary_bg
-        } else if enabled && response.is_pointer_button_down_on() {
-            c.selected
-        } else if hot {
-            c.hover
-        } else {
-            c.surface
-        };
-        let edge = if hot { c.text_muted } else { c.text_disabled };
-        ui.painter().rect(
-            boxed,
-            CornerRadius::same(theme.radii.r6 / 2),
-            fill,
-            Stroke::new(1.0, if enabled { edge } else { c.selected }),
-            StrokeKind::Inside,
-        );
-        if self.on {
-            let tick = if enabled {
-                c.primary_text
-            } else {
-                c.text_muted
-            };
-            let at = |x: f32, y: f32| pos2(boxed.left() + side * x, boxed.top() + side * y);
-            ui.painter().add(Shape::line(
-                vec![at(0.25, 0.55), at(0.43, 0.72), at(0.76, 0.3)],
-                Stroke::new(1.5, tick),
-            ));
-        }
+        paint_check(ui, theme, boxed, self.on, enabled, &response);
         let text_x = boxed.right() + theme.space.s8;
         let text_end = text_x + galley.size().x;
         ui.painter().galley(
@@ -998,6 +1064,10 @@ pub struct TextBox<'a> {
     secret: bool,
     protected: bool,
     rows: usize,
+    prose: bool,
+    lead: Option<Icon>,
+    tall: Option<f32>,
+    fill: Option<Color32>,
 }
 
 impl<'a> TextBox<'a> {
@@ -1012,6 +1082,10 @@ impl<'a> TextBox<'a> {
             secret: false,
             protected: false,
             rows: 0,
+            prose: false,
+            lead: None,
+            tall: None,
+            fill: None,
         }
     }
 
@@ -1050,12 +1124,37 @@ impl<'a> TextBox<'a> {
         self
     }
 
+    /// An icon before the text of a one-line field.
+    pub fn lead(mut self, icon: Icon) -> Self {
+        self.lead = Some(icon);
+        self
+    }
+
+    /// A field of several rows this tall that scrolls, however much is written.
+    pub fn tall(mut self, height: f32) -> Self {
+        self.tall = Some(height);
+        self
+    }
+
+    pub fn fill(mut self, fill: Color32) -> Self {
+        self.fill = Some(fill);
+        self
+    }
+
+    /// Several rows of sentences rather than code.
+    pub fn prose(mut self) -> Self {
+        self.prose = true;
+        self
+    }
+
     pub fn show(self, ui: &mut Ui, theme: &Theme, buf: &mut String) -> Response {
         let c = theme.colors;
         let pad_x = theme.space.s10;
         let outer = self.width.unwrap_or_else(|| ui.available_width());
         let inner = (outer - pad_x * 2.0).max(0.0);
-        let font = if self.rows > 0 {
+        let font = if self.prose {
+            font_regular(theme.text.card_title)
+        } else if self.rows > 0 {
             FontId::monospace(theme.text.meta)
         } else if self.mono {
             FontId::monospace(theme.text.mono)
@@ -1066,8 +1165,10 @@ impl<'a> TextBox<'a> {
         let focused = ui.memory(|memory| memory.has_focus(edit_id));
         let multiline = self.rows > 0;
         let pad_y = if multiline { theme.space.s6 } else { 0.0 };
+        let lead = self.lead.map(|icon| (icon, theme.sizes.icon_inline));
+        let inner = lead.map_or(inner, |(_, side)| (inner - side - theme.space.s8).max(0.0));
         let framed = Frame::new()
-            .fill(c.surface_2)
+            .fill(self.fill.unwrap_or(c.surface_2))
             .corner_radius(CornerRadius::same(theme.radii.r9))
             .inner_margin(Margin::symmetric(pad_x as i8, pad_y as i8))
             .show(ui, |ui| {
@@ -1087,8 +1188,34 @@ impl<'a> TextBox<'a> {
                     edit = edit.hint_text(RichText::new(hint).color(c.text_disabled));
                 }
                 let enabled = self.off.is_none();
-                if multiline {
+                if let Some(height) = self.tall {
+                    egui::ScrollArea::vertical()
+                        .id_salt((self.id, "scroll"))
+                        .max_height(height)
+                        .min_scrolled_height(height)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.add_enabled(enabled, edit.min_size(vec2(inner, height)))
+                        })
+                        .inner
+                } else if multiline {
                     ui.add_enabled(enabled, edit)
+                } else if let Some((icon, side)) = lead {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = theme.space.s8;
+                        let (cell, _) =
+                            ui.allocate_exact_size(vec2(side, theme.sizes.button), Sense::hover());
+                        icon.paint(
+                            ui,
+                            Rect::from_center_size(cell.center(), vec2(side, side)),
+                            c.text_muted,
+                        );
+                        let edit = edit
+                            .min_size(vec2(inner, theme.sizes.button))
+                            .align(Align2::LEFT_CENTER);
+                        ui.add_enabled(enabled, edit)
+                    })
+                    .inner
                 } else {
                     ui.allocate_ui_with_layout(
                         vec2(inner, theme.sizes.button),

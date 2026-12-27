@@ -1,7 +1,7 @@
 use forge_core::Event;
 use forge_core::settings::{
     APPEARANCE_FOLLOW_SYSTEM, APPEARANCE_ICONS, APPEARANCE_THEME, APPEARANCE_THEME_LIGHT,
-    EDITOR_FONT_SIZE, SettingDefault, UI_DENSITY, UI_FONT_SIZE, setting,
+    EDITOR_FONT_SIZE, ICONS_FORGE, ICONS_NONE, SettingDefault, UI_DENSITY, UI_FONT_SIZE, setting,
 };
 use serde_json::{Value, json};
 
@@ -61,6 +61,8 @@ pub fn show_value(key: &str, value: Option<&Value>) -> String {
                 .unwrap_or_default()
         }
         (UI_FONT_SIZE | EDITOR_FONT_SIZE, Value::Number(number)) => format!("{number} px"),
+        (APPEARANCE_ICONS, Value::String(text)) if text == ICONS_FORGE => "Forge".to_owned(),
+        (APPEARANCE_ICONS, Value::String(text)) if text == ICONS_NONE => "None".to_owned(),
         (_, Value::String(text)) => text.clone(),
         (_, Value::Bool(true)) => "on".to_owned(),
         (_, Value::Bool(false)) => "off".to_owned(),

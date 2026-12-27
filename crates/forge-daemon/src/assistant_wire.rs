@@ -53,7 +53,7 @@ pub(crate) fn open_project(s: &dyn Store) -> Result<Option<Project>, StoreError>
     Ok(listed(s)?.into_iter().find(|project| project.id == open))
 }
 
-fn note_open(s: &dyn Store, project: ProjectId) -> Result<(), StoreError> {
+pub(crate) fn note_open(s: &dyn Store, project: ProjectId) -> Result<(), StoreError> {
     if kept_project(s, OPEN_KEY)? != Some(project)
         && listed(s)?.iter().any(|known| known.id == project)
     {

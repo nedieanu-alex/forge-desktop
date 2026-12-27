@@ -245,9 +245,9 @@ pub fn view_problem(error: &str) -> String {
 
 #[derive(Default)]
 pub struct WebViews {
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     set: ViewSet<native::PageView>,
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     host: native::Host,
     problem: Option<String>,
 }
@@ -257,7 +257,7 @@ impl WebViews {
         self.problem.clone()
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     pub fn apply(
         &mut self,
         window: &eframe::Frame,
@@ -281,7 +281,7 @@ impl WebViews {
         })
     }
 
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     pub fn apply(
         &mut self,
         _window: &eframe::Frame,
@@ -307,7 +307,9 @@ impl WebViews {
         pixels_per_point: f32,
         press: Option<egui::Pos2>,
     ) {
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        crate::linux::pages::set_scale(pixels_per_point);
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         {
             let target = shown.and_then(|(tab, rect)| {
                 physical_bounds(rect, pixels_per_point).map(|bounds| (tab, bounds))
@@ -317,30 +319,13 @@ impl WebViews {
                 self.set.focus_window();
             }
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         let _ = (shown, pixels_per_point, press);
     }
 }
 
-pub fn open_requested_download(ctx: &egui::Context) {
-    let wanted = ctx.output(|output| {
-        output.commands.iter().any(|command| {
-            matches!(command, egui::OutputCommand::OpenUrl(open) if open.url == forge_ui::browser::WEBVIEW2_DOWNLOAD_URL)
-        })
-    });
-    if !wanted {
-        return;
-    }
-    #[cfg(windows)]
-    let mut command = std::process::Command::new(forge_paths::os::explorer_program());
-    #[cfg(not(windows))]
-    let mut command = std::process::Command::new("/usr/bin/open");
-    command.arg(forge_ui::browser::WEBVIEW2_DOWNLOAD_URL);
-    forge_paths::os::hide_child_console(&mut command);
-    if let Err(error) = command.spawn() {
-        tracing::warn!(target: "forge::webview", %error, "download page not opened");
-    }
-}
+#[cfg(target_os = "linux")]
+use crate::linux::pages as native;
 
 #[cfg(any(windows, target_os = "macos"))]
 mod native {

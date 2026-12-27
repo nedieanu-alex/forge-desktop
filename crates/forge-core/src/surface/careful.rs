@@ -1,6 +1,7 @@
 use serde_json::Value;
 
 use super::approval::NEVER_RULED_SETUP;
+use super::brain::BRAIN_KEEP;
 use super::engine_permission::PermissionAsk;
 use super::evidence::EVIDENCE_REA_INSTALL;
 use super::health::DATA_MOVE;
@@ -26,6 +27,7 @@ pub const HIS_ADMIN: &[&str] = &[
     WORKFLOW_GATE_DECIDE,
 ];
 const CAREFUL_ASKS: &[&str] = &[
+    BRAIN_KEEP,
     DATA_MOVE,
     EVIDENCE_REA_INSTALL,
     REPO_PUSH,
@@ -54,6 +56,23 @@ pub const AGENTS: &str = "it changes what agents may do without asking";
 pub const UNKNOWN: &str = "Forge cannot tell what it does";
 
 const NESTING: usize = 4;
+const WEB: &[&str] = &["http://", "https://"];
+const PAGES_IN_CODE: &[&str] = &["process]::start('http", "process]::start(\"http"];
+const STARTERS: &[&str] = &["saps", "start", "start-process"];
+const BROWSERS: &[&str] = &[
+    "brave",
+    "brave-browser",
+    "chrome",
+    "chromium",
+    "firefox",
+    "google-chrome",
+    "microsoft-edge",
+    "msedge",
+    "opera",
+    "vivaldi",
+];
+const START_VALUES: &[&str] = &["-verb", "-windowstyle", "-workingdirectory"];
+const PAGE_OPENERS: &[&str] = &["explorer", "open", "sensible-browser", "xdg-open"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Careful {
@@ -425,6 +444,85 @@ pub fn careful_line(line: &str) -> Careful {
         } => Careful::Asks(why),
         Found { doomed, .. } if !doomed.is_empty() => Careful::Deletes(doomed),
         _ => Careful::Runs,
+    }
+}
+
+/// The line shows a web address in the person's own browser. A headless run shows nothing.
+pub fn opens_a_page(line: &str) -> bool {
+    shows_a_page(line, 0)
+}
+
+fn shows_a_page(line: &str, depth: usize) -> bool {
+    let line = without_written_text(line);
+    let low = line.to_ascii_lowercase();
+    if depth > NESTING || !WEB.iter().any(|mark| low.contains(mark)) {
+        return false;
+    }
+    if PAGES_IN_CODE.iter().any(|mark| low.contains(mark)) {
+        return true;
+    }
+    let Some(commands) = commands(&line) else {
+        return false;
+    };
+    commands.iter().any(|said| {
+        let words = after_settings(&said.bits);
+        let Some(program) = words.first().map(program_of) else {
+            return false;
+        };
+        if SHELLS.contains(&program.as_str()) {
+            let inner: Vec<&str> = words[1..]
+                .iter()
+                .map(|word| word.text.as_str())
+                .filter(|word| !word.starts_with(['-', '/']))
+                .collect();
+            return shows_a_page(&inner.join(" "), depth + 1);
+        }
+        let last = if WRAPPERS.contains(&program.as_str()) {
+            words.len()
+        } else {
+            1
+        };
+        (0..last).any(|at| {
+            let rest = &words[at + 1..];
+            let named = |marks: &[&str]| {
+                rest.iter().any(|word| {
+                    let word = word.text.to_ascii_lowercase();
+                    marks.iter().any(|mark| word.contains(mark))
+                })
+            };
+            let program = program_of(&words[at]);
+            let program = program.as_str();
+            let shows = if STARTERS.contains(&program) {
+                starts_a_browser(rest)
+            } else if program == "py" || program.starts_with("python") {
+                named(&["webbrowser"])
+            } else {
+                PAGE_OPENERS.contains(&program) || BROWSERS.contains(&program)
+            };
+            shows && named(WEB) && !named(&["--headless"])
+        })
+    })
+}
+
+/// What `start` starts: an address or a browser, after its options and a window title.
+fn starts_a_browser(words: &[Bit]) -> bool {
+    let mut value = false;
+    let mut started = words.iter().filter(|word| {
+        let low = word.text.to_ascii_lowercase();
+        let of_option = std::mem::replace(&mut value, START_VALUES.contains(&low.as_str()));
+        !of_option && !low.starts_with(['-', '/'])
+    });
+    let shows = |word: &Bit| {
+        let low = word.text.to_ascii_lowercase();
+        WEB.iter().any(|mark| low.starts_with(mark))
+            || BROWSERS.contains(&program_of(word).as_str())
+    };
+    match started.next() {
+        Some(first) if shows(first) => true,
+        Some(title) if title.quoted && (title.text.is_empty() || title.text.contains(' ')) => {
+            started.next().is_some_and(shows)
+        }
+        _ => false,
     }
 }
 

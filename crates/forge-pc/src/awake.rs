@@ -5,7 +5,7 @@ pub struct Awake {
     #[cfg(target_os = "macos")]
     helper: Option<std::process::Child>,
     #[cfg(not(any(windows, target_os = "macos")))]
-    on: bool,
+    helper: Option<std::process::Child>,
 }
 
 impl Awake {
@@ -117,21 +117,40 @@ mod system {
 
 #[cfg(not(any(windows, target_os = "macos")))]
 mod system {
+    use std::process::{Command, Stdio};
+
     use super::Awake;
 
     impl Awake {
         pub fn is_on(&self) -> bool {
-            self.on
+            self.helper.is_some()
         }
 
+        /// The lock lasts as long as `cat` does, and `cat` ends when its input closes, which
+        /// also happens when this process dies.
         pub(super) fn hold(&mut self) -> Result<(), String> {
-            self.on = true;
+            let helper = Command::new("systemd-inhibit")
+                .args([
+                    "--what=idle:sleep",
+                    "--who=Forge",
+                    "--why=An agent is working",
+                    "cat",
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|err| format!("keep the computer awake with systemd-inhibit: {err}"))?;
+            self.helper = Some(helper);
             Ok(())
         }
 
         pub(super) fn release(&mut self) -> Result<(), String> {
-            self.on = false;
-            Ok(())
+            let Some(mut helper) = self.helper.take() else {
+                return Ok(());
+            };
+            drop(helper.stdin.take());
+            helper.wait().map(|_| ()).map_err(|err| err.to_string())
         }
     }
 }

@@ -91,6 +91,13 @@ impl DiffViewState {
         }
     }
 
+    /// [`Self::with_head_row`], with the agent's name in place of its id where known.
+    pub fn with_head(self, head: &crate::heads::model::HeadUi) -> Self {
+        let mut view = self.with_head_row(&head.row);
+        view.role = Some(head.role_word().to_owned());
+        view
+    }
+
     pub fn with_head_row(mut self, row: &forge_core::hydra::HeadRow) -> Self {
         self.role = Some(row.role.as_str().to_owned());
         self.branch = row.branch.clone();

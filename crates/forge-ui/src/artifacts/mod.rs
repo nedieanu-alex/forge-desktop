@@ -972,10 +972,7 @@ pub fn show(ui: &mut Ui, state: &mut ArtifactsState, port: &mut dyn AgentPort, c
         ui.ctx().copy_text(text);
     }
     if let Some(path) = state.folder.take() {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(format!(
-            "file:///{}",
-            path.replace('\\', "/")
-        )));
+        crate::settings::general::open_folder(ui.ctx(), std::path::Path::new(&path));
     }
 
     let full = ui.available_rect_before_wrap();
@@ -1090,13 +1087,29 @@ fn show_centre(ui: &mut Ui, state: &mut ArtifactsState, theme: &Theme, rect: Rec
 }
 
 fn note(ui: &mut Ui, theme: &Theme, rect: Rect, text: &str) {
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        text,
-        font_regular(theme.text.base),
+    let galley = note_galley(ui.painter(), theme, rect.width(), text);
+    ui.painter().galley(
+        pos2(rect.center().x, rect.center().y - galley.size().y / 2.0),
+        galley,
         theme.colors.text_muted,
     );
+}
+
+/// Centred text that wraps inside the view; place it at the view's horizontal centre.
+fn note_galley(
+    painter: &egui::Painter,
+    theme: &Theme,
+    width: f32,
+    text: &str,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(
+        text.to_owned(),
+        font_regular(theme.text.base),
+        theme.colors.text_muted,
+        (width - theme.space.s22 * 2.0).max(0.0),
+    );
+    job.halign = Align::Center;
+    painter.layout_job(job)
 }
 
 fn empty_state(ui: &mut Ui, theme: &Theme, rect: Rect, todo: &mut Vec<Do>) {

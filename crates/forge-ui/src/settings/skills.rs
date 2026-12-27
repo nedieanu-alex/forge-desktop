@@ -3,6 +3,7 @@ use egui::{
     Align, Align2, CornerRadius, CursorIcon, FontId, Frame, Layout, Rect, RichText, ScrollArea,
     Sense, Stroke, Ui, pos2, vec2,
 };
+use forge_core::surface::library::SKILL_CHANGED;
 use forge_core::surface::settings::SETTINGS_CHANGED;
 use forge_core::{Event, ProjectId};
 use serde::Deserialize;
@@ -1252,7 +1253,7 @@ pub fn event(state: &mut State, event: &Event) {
             .get("key")
             .and_then(|key| key.as_str())
             .is_some_and(|key| key.starts_with("skills.") || key.starts_with("packs."));
-    if off_changed {
+    if off_changed || event.kind == SKILL_CHANGED {
         state.reload = true;
     }
 }

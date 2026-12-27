@@ -9,8 +9,8 @@ use forge_core::engine::{TurnAnswer, TurnEnd};
 use forge_core::hydra::{
     Access, Actor, CreateHead, HeadCall, HeadDiff, HeadDiffFile, HeadError, HeadEvent, HeadId,
     HeadPhase, HeadRecord, HeadReply, HeadSlug, HeadSummary, HeadsView, MergeOutcome, MergeRefused,
-    NewHead, NewNotice, Notice, NoticeKind, PairLibraries, PairLibrary, ReportedHead, RoleDef,
-    WaitHeads, WaitMode, WaitResult, authorize, derive_phase, role,
+    NewHead, NewNotice, Notice, NoticeKind, PairError, PairLibraries, PairLibrary, ReportedHead,
+    RoleDef, RoleId, WaitHeads, WaitMode, WaitResult, authorize, derive_phase, role,
 };
 use forge_core::{NewEvent, ProjectId, SessionId, Topic, now_ms};
 use forge_git::{AddOutcome, EscapeAudit, MergeResult, Worktrees};
@@ -294,18 +294,31 @@ impl HeadService {
         let project_root = self.project_root(project).await?;
         let wanted = create.role.clone();
         let lookup_pair = pair_id.clone();
-        let (pair, head_role) = self
+        let (pair, head_role, known) = self
             .look_up(&project_root, move |library| {
-                (library.pair(&lookup_pair), library.role(&wanted))
+                let pair = library.pair(&lookup_pair);
+                let known = pair.as_ref().map_or_else(String::new, |pair| {
+                    let ids = pair.role_ids();
+                    let here = ids.iter().filter(|id| library.role(id).is_some());
+                    here.map(RoleId::as_str).collect::<Vec<_>>().join(", ")
+                });
+                (pair, library.role(&wanted), known)
             })
             .await?;
         let pair = pair.ok_or_else(|| {
             HeadServiceError::Refused(format!("unknown pair recipe {}", pair_id.as_str()))
         })?;
-        let head_role = head_role.ok_or_else(|| {
-            HeadServiceError::Refused(format!("pair has roles: {}", pair_roles(&pair)))
+        let head_role = head_role
+            .ok_or_else(|| HeadServiceError::Refused(format!("pair has roles: {known}")))?;
+        let spec = pair.engine_for(&create.role).map_err(|err| {
+            HeadError::Pair(match err {
+                PairError::NoSuchRole { role, .. } => PairError::NoSuchRole {
+                    role,
+                    available: known,
+                },
+                other @ PairError::NoSuchRecipe(_) => other,
+            })
         })?;
-        let spec = pair.engine_for(&create.role).map_err(HeadError::Pair)?;
         let prepared = self
             .inner
             .git
@@ -490,7 +503,10 @@ impl HeadService {
                             .iter()
                             .filter_map(|role| library.role(role))
                             .collect();
-                        pair.view_with(&defs)
+                        let mut view = pair.view_with(&defs);
+                        view.roles
+                            .retain(|entry| defs.iter().any(|def| def.id == entry.id));
+                        view
                     })
                 })
                 .await?
@@ -1919,15 +1935,6 @@ fn head_intro(def: &RoleDef, slug: &HeadSlug, edit: bool) -> String {
         forge_core::hydra::cap_role_prompt(&def.prompt),
         crate::prompt::report_line(edit)
     )
-}
-
-fn pair_roles(pair: &forge_core::hydra::HydraPair) -> String {
-    pair.view()
-        .roles
-        .into_iter()
-        .map(|role| role.id.as_str().to_owned())
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 fn mint_slug(existing: &[HeadRecord], name: Option<&str>, role: &str) -> HeadSlug {

@@ -64,8 +64,13 @@ const STOP_CHOICES: [(&str, &str); 4] =
     [("60", "60%"), ("80", "80%"), ("95", "95%"), ("100", "Off")];
 const AWAKE: &str = "Keep the computer awake while agents work";
 const AWAKE_ABOUT: &str = "The screen may still turn off. Closing the lid, or putting the computer to sleep yourself, still stops the work.";
-const PC_NEVER: &str = "Never: passwords, browsers, terminals or Windows settings. A bar with Stop stays on screen while a program is in use.";
-const PC_WINDOWS_ONLY: &str = "Windows only for now";
+const PC_NEVER: &str = if cfg!(windows) {
+    "Never: passwords, browsers, terminals or Windows settings. A bar with Stop stays on screen while a program is in use."
+} else {
+    "Never: passwords, browsers, terminals or system settings. A bar with Stop stays on screen while a program is in use."
+};
+const PC_MAC_REACH: &str = "On a Mac this permission may also reach commands your agents run.";
+const PC_WINDOWS_ONLY: &str = "Windows, macOS and Linux only for now";
 const DENIED_LINE: &str = " grant.set changes permissions; only people can do this";
 const DENIED_NEXT: &str = "next: ask the user (Settings › Permissions)";
 
@@ -1427,6 +1432,9 @@ fn pc_card(ui: &mut Ui, theme: &Theme, on: bool, windows: bool, todo: &mut Vec<D
         );
         ui.add_space(theme.space.s8);
         kit::muted_sized(ui, theme, PC_NEVER, theme.text.micro);
+        if cfg!(target_os = "macos") {
+            kit::muted_sized(ui, theme, PC_MAC_REACH, theme.text.micro);
+        }
     });
 }
 
@@ -1663,7 +1671,8 @@ pub fn show(ui: &mut Ui, state: &mut State, port: &mut dyn AgentPort, cx: &mut C
             reach_card(ui, &theme, state, &mut todo);
             rules_card(ui, &theme, state, &mut form, &mut todo);
             asks_card(ui, &theme, state, &mut todo);
-            pc_card(ui, &theme, state.pc, cfg!(windows), &mut todo);
+            let offered = cfg!(any(windows, target_os = "linux", target_os = "macos"));
+            pc_card(ui, &theme, state.pc, offered, &mut todo);
         });
         ui.vertical(|ui| {
             ui.set_width(rail_w);

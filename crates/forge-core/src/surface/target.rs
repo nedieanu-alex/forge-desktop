@@ -4,6 +4,7 @@ use crate::hydra::{HeadCall, HeadId};
 use crate::index::IndexCall;
 use crate::ipc::Request;
 use crate::ipc_artifacts::ArtifactCall;
+use crate::ipc_brain::BrainCall;
 use crate::ipc_browser::{BrowserAdmin, BrowserRequest};
 use crate::ipc_editor::EditorCall;
 use crate::ipc_evidence::EvidenceCall;
@@ -169,6 +170,35 @@ pub fn request_target(req: &Request) -> Target {
             | ViewCall::Read => Target::None,
         },
         Request::Find { .. } => Target::None,
+        Request::Brain { call } => brain_target(call),
+    }
+}
+
+/// A lesson named by its id alone has no target here; the daemon keeps an agent to its own
+/// project's lessons and those of all of Forge.
+fn brain_target(call: &BrainCall) -> Target {
+    match call {
+        BrainCall::Learn {
+            session: Some(session),
+            ..
+        }
+        | BrainCall::Correct {
+            session: Some(session),
+            ..
+        }
+        | BrainCall::Used { session, .. } => Target::Session(*session),
+        BrainCall::Search { project, .. } => Target::Project(*project),
+        BrainCall::Page { .. }
+        | BrainCall::Lessons { .. }
+        | BrainCall::Learn { .. }
+        | BrainCall::Correct { .. }
+        | BrainCall::Keep { .. }
+        | BrainCall::Refuse { .. }
+        | BrainCall::Switch { .. }
+        | BrainCall::Delete { .. }
+        | BrainCall::DeleteAll { .. }
+        | BrainCall::Learning { .. }
+        | BrainCall::Export { .. } => Target::None,
     }
 }
 

@@ -139,6 +139,50 @@ async fn publish(
         .map_err(|err| store_error(&err))
 }
 
+/// The assistant's pages open in the project the window shows, also when the person switched
+/// to it while he works.
+pub(crate) async fn note_shown_project(shared: &Shared) {
+    let Some(shown) = shared.view.settled().await.and_then(|state| state.project) else {
+        return;
+    };
+    let noted = blocking(&shared.store, move |s| {
+        crate::assistant_wire::note_open(s, shown)
+    })
+    .await;
+    if let Err(err) = noted {
+        tracing::debug!(%err, project = shown.0, "shown project not noted");
+    }
+}
+
+async fn check_page(shared: &Shared, session: SessionId) -> Result<(), IpcError> {
+    let head = blocking(&shared.store, move |s| s.head_by_session(session))
+        .await
+        .map_err(|err| store_error(&err))?;
+    if head.is_some() {
+        return Err(refused(
+            IpcErrorCode::BadInput,
+            "a head does not open screens for the person; give the page's address to the lead",
+        ));
+    }
+    let place = shared.browser.place(session, false).await;
+    let page = place.map_err(|err| refused(IpcErrorCode::Internal, err.to_string()))?;
+    let shown = shared.view.settled().await.and_then(|state| state.project);
+    if shown == Some(page) {
+        return Ok(());
+    }
+    let why = match shown {
+        Some(shown) => format!("the window shows project #{}", shown.0),
+        None => "no project is open in the window".to_owned(),
+    };
+    Err(refused(
+        IpcErrorCode::BadInput,
+        format!(
+            "the person cannot see this page: it is in project #{}, and {why}. Give them its address, or call project.switch first if they asked for that project",
+            page.0
+        ),
+    ))
+}
+
 async fn check_chat(shared: &Shared, session: SessionId) -> Result<(), IpcError> {
     let found = blocking(&shared.store, move |s| {
         let project = s.session_row(session)?.session.project;
@@ -233,6 +277,13 @@ pub(crate) async fn handle(
             }
             if let ViewCall::Panel(PanelCall::Chat { session }) = &other {
                 check_chat(shared, *session).await?;
+            }
+            if let ViewCall::Browser {
+                show: true,
+                session: Some(session),
+            } = &other
+            {
+                check_page(shared, *session).await?;
             }
             let payload = serde_json::to_value(&other)
                 .map_err(|err| refused(IpcErrorCode::Internal, err.to_string()))?;

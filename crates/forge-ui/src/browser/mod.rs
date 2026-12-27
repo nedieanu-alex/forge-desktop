@@ -465,6 +465,7 @@ pub struct BrowserPane {
     pub opening_tab: bool,
     awaited_tab: Option<TabId>,
     restore_tab: Option<TabId>,
+    show_agent: Option<SessionId>,
     pub order: Vec<TabId>,
     view_requested: bool,
     view_received: bool,
@@ -521,6 +522,7 @@ impl BrowserPane {
             opening_tab: false,
             awaited_tab: None,
             restore_tab: None,
+            show_agent: None,
             order: Vec::new(),
             view_requested: false,
             view_received: false,
@@ -561,6 +563,20 @@ impl BrowserPane {
 
     pub fn restore_selected(&mut self, tab: TabId) {
         self.restore_tab = Some(tab);
+    }
+
+    /// An agent asked to show its page: it comes to the front now, and once more when the
+    /// asked-for view arrives.
+    pub fn show_page_of(&mut self, session: SessionId) {
+        self.show_agent = Some(session);
+        self.front_page_of(session);
+    }
+
+    fn front_page_of(&mut self, session: SessionId) {
+        let owner = TabOwner::Agent { session };
+        if let Some(tab) = self.view.tabs.iter().find(|tab| tab.owner == owner) {
+            self.selected = Some(tab.id);
+        }
     }
 
     pub fn restore_order(&mut self, order: Vec<TabId>) {
@@ -664,6 +680,9 @@ impl BrowserPane {
                         && self.view.tabs.iter().any(|row| row.id == tab)
                     {
                         self.selected = Some(tab);
+                    }
+                    if let Some(session) = self.show_agent.take() {
+                        self.front_page_of(session);
                     }
                     self.view_received = true;
                     self.view_error = None;

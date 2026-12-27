@@ -5,7 +5,7 @@ pub(crate) struct Unavailable;
 
 fn off<T>() -> Result<T, PcError> {
     Err(PcError::Unavailable {
-        why: "it works on Windows only".to_owned(),
+        why: "it works on Windows, macOS and Linux only".to_owned(),
     })
 }
 

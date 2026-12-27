@@ -10,16 +10,17 @@ use forge_core::ipc_m8::{CallRefusal, PairCall, PairDoc, PairOptions, PairReply}
 use forge_core::ipc_settings::{SettingSet, SettingsLayer};
 use forge_core::settings::PAIR_DEFAULT;
 use forge_core::surface::grants::LEAD_ROLE;
-use forge_core::surface::library::PAIRS_PAGE;
+use forge_core::surface::library::{PAIR_CHANGED, PAIRS_PAGE};
 use forge_core::surface::{SurfaceError, SurfaceErrorCode};
 use forge_core::views_m8::PairRow;
-use forge_core::{ProjectId, SessionId, now_ms};
+use forge_core::{NewEvent, ProjectId, SessionId, Topic, now_ms};
 use forge_packs::Pack;
 use forge_paths::DataDir;
 use forge_store::{HydraPairRecord, Store, StoreError};
+use serde_json::json;
 
 use crate::hub::blocking;
-use crate::library_wire::{device_name, find_role, packs_on, role_dirs};
+use crate::library_wire::{any_pack, device_name, find_role, packs_on, role_dirs};
 use crate::server::{Shared, store_error};
 use crate::surface_wire::agent_needs_approval;
 
@@ -51,6 +52,7 @@ impl PairLibraries for PairFiles {
             tracing::warn!(%err, "the project's skill packs could not be read");
             Vec::new()
         });
+        let packs = any_pack(&packs);
         Box::new(Library { pairs, dirs, packs })
     }
 }
@@ -154,7 +156,28 @@ pub(crate) async fn handle(
         PairCall::Remove { id } => remove(shared, actor, id).await?,
         PairCall::Restore => restore(shared).await?,
     };
+    announce(shared, actor, &reply).await;
     Ok(Reply::Pairs { reply })
+}
+
+async fn announce(shared: &Shared, actor: Option<SessionId>, reply: &PairReply) {
+    let (ids, change) = match reply {
+        PairReply::Saved { id, .. } => (std::slice::from_ref(id), "saved"),
+        PairReply::Removed { id } => (std::slice::from_ref(id), "removed"),
+        PairReply::Restored { ids } => (ids.as_slice(), "restored"),
+        _ => return,
+    };
+    let by = actor.map_or_else(|| "user".to_owned(), |s| format!("session:{}", s.0));
+    for id in ids {
+        let event = NewEvent {
+            topic: Topic::daemon(),
+            kind: PAIR_CHANGED.into(),
+            payload: json!({"id": id, "at": "yours", "change": change, "by": by}),
+        };
+        if let Err(err) = shared.hub.publish(event).await {
+            tracing::warn!(%err, "pair change event could not be published");
+        }
+    }
 }
 
 async fn session_project(shared: &Shared, session: SessionId) -> Result<ProjectId, IpcError> {
@@ -190,7 +213,7 @@ async fn check_doc(
     let settings = blocking(&shared.store, move |s| s.settings_rows(project))
         .await
         .map_err(|err| store_error(&err))?;
-    let packs = packs_on(&settings, project);
+    let packs = any_pack(&packs_on(&settings, project));
     let ids: Vec<RoleId> = doc.roles.keys().cloned().collect();
     let unknown: Vec<RoleId> = tokio::task::spawn_blocking(move || {
         ids.into_iter()
@@ -449,6 +472,34 @@ async fn remove(
     Ok(match removed {
         Ok(()) => PairReply::Removed { id },
         Err(current) => PairReply::Refused(CallRefusal::Stale { current }),
+    })
+}
+
+/// What each agent of `pair` is, for those that exist in this project.
+pub(crate) async fn lead_roles(
+    store: &Arc<dyn Store>,
+    data_dir: Option<PathBuf>,
+    project_root: &Path,
+    pair: &HydraPair,
+) -> Vec<RoleDef> {
+    let store = Arc::clone(store);
+    let root = project_root.to_path_buf();
+    let ids = pair.role_ids();
+    tokio::task::spawn_blocking(move || {
+        let data = data_dir.and_then(|path| DataDir::from_flag(&path).ok());
+        let dirs = role_dirs(Some(root.as_path()), data.as_ref());
+        let packs = any_pack(&packs_at(store.as_ref(), &root).unwrap_or_else(|err| {
+            tracing::warn!(%err, "the project's skill packs could not be read");
+            Vec::new()
+        }));
+        ids.iter()
+            .filter_map(|id| builtin_role(id).or_else(|| find_role(&dirs, &packs, id)))
+            .collect()
+    })
+    .await
+    .unwrap_or_else(|err| {
+        tracing::warn!(%err, "the pair's agents could not be read");
+        Vec::new()
     })
 }
 

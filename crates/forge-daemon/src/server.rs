@@ -62,6 +62,7 @@ pub(crate) struct Shared {
     pub(crate) assistant_open: tokio::sync::Mutex<()>,
     pub(crate) voice: crate::voice_wire::Voice,
     pub(crate) approvals: Arc<crate::approvals::Approvals>,
+    pub(crate) pages: crate::permission_wire::PagesTurnedAway,
     pub(crate) approval_wait: Duration,
     pub(crate) store: Arc<dyn Store>,
     pub(crate) vault: crate::vault_wire::VaultSlot,
@@ -317,6 +318,7 @@ pub async fn serve_locked(
         ui: Arc::default(),
         view: crate::view_wire::ViewSlot::default(),
         assistant_open: tokio::sync::Mutex::default(),
+        pages: crate::permission_wire::PagesTurnedAway::default(),
         voice: crate::voice_wire::Voice::new(config.data.clone(), config.voice_pack.clone()),
         approvals,
         autostart: config.autostart.clone(),
@@ -947,17 +949,19 @@ pub(crate) async fn handle_request(
             .map(|session| (Reply::SessionUpdated { session }, None))
             .map_err(|err| turn_error(&err)),
         Request::DeleteSession { session } => {
-            let project = blocking(&shared.store, move |store| store.session_row(session))
-                .await
-                .ok()
-                .map(|row| row.session.project);
+            let place = blocking(&shared.store, move |store| {
+                let own = store.session_row(session)?.session.project;
+                Ok((own, crate::assistant_wire::home(store)? == Some(own)))
+            })
+            .await
+            .ok();
             shared
                 .turns
                 .delete_session(session)
                 .await
                 .map_err(|err| turn_error(&err))?;
-            if let Some(project) = project {
-                shared.browser.end_session(project, session).await;
+            if let Some((own, assistants)) = place {
+                shared.browser.end_session(session, own, assistants).await;
             }
             shared.index_router.end_session(session);
             crate::pc_wire::end_session(shared, session).await;
@@ -1282,6 +1286,11 @@ pub(crate) async fn handle_request(
             }?;
             Ok((reply, None))
         }
+        Request::Brain { call } => {
+            crate::brain_wire::handle(shared, crate::surface_wire::current_actor(), call)
+                .await
+                .map(|reply| (reply, None))
+        }
         Request::Settings { call } => {
             use forge_core::ipc_settings::SettingsCall;
             let reply = match call {
@@ -1483,12 +1492,14 @@ async fn handle_browser_request(
                     BrowserError::Refused("agent browser calls require a turn capability".into())
                 })?;
                 let (caller, session, _) = shared.browser.caller(&shared.caps, &cap)?;
-                let row = blocking(&shared.store, move |store| store.session_row(session))
-                    .await
-                    .map_err(|err| BrowserError::Backend(format!("store: {err}")))?;
+                let navigates = matches!(*call, forge_core::browser::BrowserCall::Navigate { .. });
+                if navigates {
+                    crate::view_wire::note_shown_project(shared).await;
+                }
+                let project = shared.browser.place(session, navigates).await?;
                 shared
                     .browser
-                    .agent_call(row.session.project, caller, *call)
+                    .agent_call(project, caller, *call)
                     .await
                     .map(|reply| (BrowserServiceReply::Call { reply }, None))
             }

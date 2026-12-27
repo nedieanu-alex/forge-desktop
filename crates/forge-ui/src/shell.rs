@@ -18,6 +18,7 @@ use crate::agent::state::{AgentState, Focus};
 use crate::agent::{AgentPort, PortEvent};
 use crate::artifacts::ArtifactsState;
 use crate::automations::AutomationsState;
+use crate::brain::BrainState;
 use crate::browser::{
     BrowserAction, BrowserDrawers, BrowserOutput, BrowserPane, BrowserPort, show_browser,
 };
@@ -107,6 +108,7 @@ pub enum Route {
     Planner,
     Artifacts,
     Evidence,
+    Brain,
     Assistant,
     KitSheet,
     ShapeSheet,
@@ -440,6 +442,7 @@ pub struct Shell {
     planner: PlannerState,
     artifacts: ArtifactsState,
     evidence: EvidenceState,
+    brain: BrainState,
     seo: SeoState,
     automations: AutomationsState,
     toast: Option<Toast>,
@@ -561,6 +564,7 @@ impl Shell {
             planner: PlannerState::default(),
             artifacts: ArtifactsState::default(),
             evidence: EvidenceState::default(),
+            brain: BrainState::default(),
             seo: SeoState::default(),
             automations: AutomationsState::default(),
             toast: None,
@@ -712,6 +716,22 @@ impl Shell {
         }
     }
 
+    pub fn open_brain(&mut self) {
+        self.route = Route::Brain;
+    }
+
+    /// The Brain page with `page` on it and no daemon behind it.
+    pub fn open_sample_brain(
+        &mut self,
+        project: Option<(forge_core::ProjectId, String)>,
+        page: forge_core::ipc_brain::BrainPage,
+    ) {
+        if self.sample_mode {
+            self.brain.load_sample(project, page);
+            self.route = Route::Brain;
+        }
+    }
+
     pub fn seo(&self) -> &SeoState {
         &self.seo
     }
@@ -822,6 +842,8 @@ impl Shell {
             self.open_artifacts();
         } else if target == Route::Evidence {
             self.open_evidence();
+        } else if target == Route::Brain {
+            self.open_brain();
         } else if target == Route::Assistant {
             self.open_assistant();
         } else {
@@ -885,6 +907,13 @@ impl Shell {
 
     fn route_screen(&mut self, ui: &mut Ui) {
         let person = self.person_target();
+        let name = self.state.project.as_ref().map(|project| &project.name);
+        if self.route == Route::Brain && self.brain.project_name.as_ref() != name {
+            self.brain.project_name = name.cloned();
+        }
+        if self.settings.agents.project_name.as_ref() != name {
+            self.settings.agents.project_name = name.cloned();
+        }
         let mut fallback = crate::agent::FakePort::new();
         let port: &mut dyn AgentPort = match self.port.as_deref_mut() {
             Some(port) => port,
@@ -906,6 +935,7 @@ impl Shell {
                 crate::artifacts::show(ui, &mut self.artifacts, port, &mut cx);
             }
             Route::Evidence => crate::evidence::show(ui, &mut self.evidence, port, &mut cx),
+            Route::Brain => crate::brain::show(ui, &mut self.brain, port, &mut cx),
             Route::KitSheet => crate::gallery::kit_sheet::show(ui, cx.theme),
             Route::ShapeSheet => crate::gallery::assistant::show_sheet(ui, cx.theme),
             Route::Main | Route::Assistant => {}
@@ -1502,6 +1532,13 @@ impl Shell {
             port.save_last_project(root.clone());
             port.open_project(root);
         }
+    }
+
+    /// The system is ending the session: keep what a window close keeps and ask nothing.
+    pub fn end_now(&mut self) {
+        self.close_cleared = true;
+        self.close_discards = true;
+        let _ = self.ready_to_close();
     }
 
     /// The window was asked to close. With nothing unsaved and nothing running it goes
@@ -2538,6 +2575,15 @@ impl Shell {
         });
     }
 
+    pub fn brain_export_failed(&mut self, error: &str) {
+        self.toast = Some(Toast {
+            tone: ToastTone::Refused,
+            title: "Lessons not exported".to_owned(),
+            sub: error.to_owned(),
+            undo: None,
+        });
+    }
+
     pub fn set_index_dest(&mut self, dest: PathBuf) {
         if let Some(dialog) = &mut self.state.index.install_dialog {
             dialog.dest = Some(dest.clone());
@@ -3388,6 +3434,7 @@ impl Shell {
             self.planner.on_port_event(&event);
             self.artifacts.on_port_event(&event);
             self.evidence.on_port_event(&event);
+            self.brain.on_port_event(&event);
             self.seo.on_port_event(&event);
             self.automations.on_port_event(&event);
             let selected = self.state.selected;
@@ -3443,6 +3490,7 @@ impl Shell {
             || self.state.index.install_dialog.is_some()
             || self.palette.is_open()
             || self.planner.new_task.open
+            || (self.route == Route::Brain && self.brain.modal_open())
     }
 
     /// An agent asked for another project through `project.switch`: open it the way a click
@@ -3651,6 +3699,7 @@ impl Shell {
             }
             self.palette.sync_plugins(port.as_mut());
             self.settings.remote.poll(port.as_mut());
+            self.settings.flush(port.as_mut());
             self.usage.pump(
                 port.as_mut(),
                 person,
@@ -3693,6 +3742,18 @@ impl Shell {
             for session in self.state.head_transcripts_to_load() {
                 let command = port.load_transcript(session);
                 self.state.track_transcript_load(command, session);
+            }
+            for call in std::mem::take(&mut self.state.lesson_calls) {
+                let command = port.brain(call);
+                self.state.lesson_call_sent(command);
+            }
+            let stale_skills = self.state.take_stale_skills();
+            self.state
+                .skill_calls
+                .pump(port.as_mut(), person, stale_skills);
+            let stale = self.state.take_stale_lessons();
+            if !stale.is_empty() {
+                port.brain(forge_core::ipc_brain::BrainCall::Lessons { ids: stale });
             }
             if let Some(session) = self.state.selected
                 && self.state.goal_get_wanted(session)
@@ -4437,7 +4498,7 @@ impl Shell {
         }
         self.agent_requests(&output.agent_requests);
         if output.open_pairs {
-            self.open_settings(Page::Pairs);
+            self.open_settings(Page::Agents);
         }
         if let Some(path) = output.remove_attachment {
             self.draft.ui.attachments.retain(|p| p != &path);
@@ -4748,7 +4809,7 @@ impl Shell {
         }
         self.agent_requests(&output.agent_requests);
         if output.open_pairs {
-            self.open_settings(Page::Pairs);
+            self.open_settings(Page::Agents);
         }
         if let Some(session) = output.open_session {
             if self.route == Route::Assistant {

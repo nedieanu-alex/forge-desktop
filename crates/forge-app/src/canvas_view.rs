@@ -177,10 +177,12 @@ pub fn ipc_allowed(url: &str) -> bool {
     navigation_allowed(url)
 }
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub fn new_window_allowed(_url: &str) -> bool {
     false
 }
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub fn download_allowed(_url: &str) -> bool {
     false
 }
@@ -336,7 +338,10 @@ pub struct Output {
 #[cfg(any(windows, target_os = "macos"))]
 pub use native::CanvasHost;
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+pub use crate::linux::canvas::CanvasHost;
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use fallback::CanvasHost;
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -613,7 +618,7 @@ mod native {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 mod fallback {
     use super::{Frame, Output};
 

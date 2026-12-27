@@ -4,13 +4,14 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::{AgentMode, TurnId};
-use crate::hydra::{EngineSpec, McpCap, RecipeId, RoleId};
+use crate::hydra::{EngineSpec, HeadId, McpCap, RecipeId, RoleId};
 use crate::ipc_workflow::WorkflowSlug;
 use crate::views_m8::{
     AgentToolsView, CardDetail, CardsPage, GrantValue, GrantsView, IconSetRow, IconSetView,
     ImportEntry, InstallRow, McpCatalogRow, McpServerRow, PackRow, PackView, PairRow,
-    PlanLimitsView, PlanUsageRow, RoleRow, RoleView, RuleRow, SkillRow, SkillView, StoreRow,
-    TestResult, ThemeRow, ThemeView, UsageView, UsageWindow, VaultRow, VerifyRunRow, VersionView,
+    PlanLimitsView, PlanUsageRow, RoleRow, RoleView, RuleRow, SkillGap, SkillRow, SkillView,
+    StoreRow, TestResult, ThemeRow, ThemeView, UsageView, UsageWindow, VaultRow, VerifyRunRow,
+    VersionView,
 };
 use crate::{ProjectId, SessionId};
 
@@ -286,6 +287,28 @@ pub struct RoleDoc {
     pub index: bool,
     pub mcp: bool,
     pub mode: AgentMode,
+    /// `None` leaves the saved list as it is; `[EVERY_SKILL]` removes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<String>>,
+}
+
+pub const EVERY_SKILL: &str = "*";
+
+pub const ROLE_SKILLS_MAX: usize = 64;
+
+/// The transcript event "this agent started without a skill it lists" (the lead's session
+/// topic, [`SkillsMissingEvent`]). Published once per project and agent.
+pub const SKILLS_MISSING_KIND: &str = "agent.skills.missing";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillsMissingEvent {
+    pub session: SessionId,
+    pub head: HeadId,
+    pub agent: RoleId,
+    pub name: String,
+    /// How many skills the agent lists.
+    pub listed: u32,
+    pub missing: Vec<SkillGap>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

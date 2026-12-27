@@ -16,6 +16,12 @@ pub fn shown_address(url: &str) -> &str {
         .unwrap_or(url)
 }
 
+/// Linux names the packages a person has to install, which the one-line strip above cuts off, so
+/// the empty pane repeats the whole message.
+fn help_text(notice: Option<&str>, whole_notice: bool) -> &str {
+    notice.filter(|_| whole_notice).unwrap_or(HELP)
+}
+
 pub fn show_empty(
     ui: &mut Ui,
     theme: &Theme,
@@ -32,7 +38,7 @@ pub fn show_empty(
     let rows = pane.recent.len();
     let help_font = font_regular(theme.text.dense);
     let mut help = egui::text::LayoutJob::simple(
-        HELP.to_owned(),
+        help_text(pane.blocked_notice.as_deref(), cfg!(target_os = "linux")).to_owned(),
         help_font,
         c.text_muted,
         list_w.max(theme.sizes.sidebar),

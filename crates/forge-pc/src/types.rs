@@ -6,6 +6,9 @@ pub struct PcAppId {
     pub pid: u32,
     pub started: u64,
     pub exe: PathBuf,
+    /// The program or script the refusals were judged on, where one process can turn into
+    /// another; empty on Windows.
+    pub judged: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +27,10 @@ pub struct PcApp {
     pub elevation: Elevation,
     pub console: bool,
     pub opens_links: bool,
+    /// The folder of a program the user can write to, so its name proves little.
+    pub loose: Option<PathBuf>,
+    /// Why the driver itself will not have this program worked in.
+    pub refused: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -244,7 +251,7 @@ pub enum PcError {
     Stale(PcRef),
     #[error("the control does not take this step")]
     NotPossible,
-    #[error("Windows refused it ({0})")]
+    #[error("{who} refused it ({0})", who = if cfg!(windows) { "Windows" } else { "the app" })]
     Failed(String),
 }
 

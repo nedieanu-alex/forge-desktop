@@ -22,6 +22,7 @@ fn screen_route(item: RailItem) -> Option<Route> {
         RailItem::Planner => Some(Route::Planner),
         RailItem::Artifacts => Some(Route::Artifacts),
         RailItem::Evidence => Some(Route::Evidence),
+        RailItem::Brain => Some(Route::Brain),
         RailItem::Settings => Some(Route::Settings),
         _ => None,
     }
@@ -32,6 +33,7 @@ fn route_item(route: Route) -> Option<RailItem> {
         Route::Planner => Some(RailItem::Planner),
         Route::Artifacts => Some(RailItem::Artifacts),
         Route::Evidence => Some(RailItem::Evidence),
+        Route::Brain => Some(RailItem::Brain),
         Route::Settings => Some(RailItem::Settings),
         Route::Main | Route::Assistant | Route::KitSheet | Route::ShapeSheet => None,
     }
@@ -157,7 +159,10 @@ impl Shell {
         }
         self.sync_assistant(ui.ctx());
         if self.usage.open {
-            let button = rail::layout(&theme, rail_rect)[7].1;
+            let button = rail::layout(&theme, rail_rect)
+                .into_iter()
+                .find(|(item, _)| *item == RailItem::Usage)
+                .map_or(rail_rect, |(_, cell)| cell);
             let anchor = pos2(
                 rail_rect.right() + gap,
                 rail_rect.bottom() - gap - self.talk_bar_room(),

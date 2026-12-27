@@ -577,7 +577,7 @@ fn paint_card_header(painter: &Painter, team: &Team<'_>, head: &HeadUi, rect: Re
         0.0
     };
     let chip_room = right_edge - right_width - theme.space.s8 - chip_left;
-    let role = head.row.role.as_str();
+    let role = head.role_word();
     if role_chip_width(painter, theme, role) <= chip_room {
         paint_role_chip(
             painter,
@@ -652,7 +652,7 @@ fn paint_head_card(
     let label = format!(
         "{}, {}, {}: {}",
         head_display_name(&head.row),
-        head.row.role.as_str(),
+        head.role_word(),
         head.state_word(),
         head.task()
     );
@@ -806,7 +806,7 @@ fn paint_ide_card(
     let label = format!(
         "{}, {}, {}: {}",
         head_display_name(&head.row),
-        head.row.role.as_str(),
+        head.role_word(),
         head.state_word(),
         head.task()
     );
@@ -857,7 +857,7 @@ fn paint_ide_card(
         c.text,
     );
     let chip_left = name_left + name_w + theme.space.s8;
-    let role = head.row.role.as_str();
+    let role = head.role_word();
     if chip_left + role_chip_width(painter, theme, role) <= right - time_w - theme.space.s8 {
         paint_role_chip(
             painter,

@@ -15,6 +15,7 @@ pub enum RailItem {
     Planner,
     Artifacts,
     Evidence,
+    Brain,
     Usage,
     Settings,
 }
@@ -28,7 +29,7 @@ pub enum RailKind {
 }
 
 impl RailItem {
-    pub const ALL: [RailItem; 9] = [
+    pub const ALL: [RailItem; 10] = [
         RailItem::Sessions,
         RailItem::Files,
         RailItem::Search,
@@ -36,6 +37,7 @@ impl RailItem {
         RailItem::Planner,
         RailItem::Artifacts,
         RailItem::Evidence,
+        RailItem::Brain,
         RailItem::Usage,
         RailItem::Settings,
     ];
@@ -49,6 +51,7 @@ impl RailItem {
             RailItem::Planner => "Planner",
             RailItem::Artifacts => "Artifacts",
             RailItem::Evidence => "Evidence",
+            RailItem::Brain => "Brain",
             RailItem::Usage => "Usage",
             RailItem::Settings => "Settings",
         }
@@ -63,6 +66,7 @@ impl RailItem {
             RailItem::Planner => "planner",
             RailItem::Artifacts => "artifacts",
             RailItem::Evidence => "evidence",
+            RailItem::Brain => "brain",
             RailItem::Usage => "usage",
             RailItem::Settings => "settings",
         }
@@ -81,6 +85,7 @@ impl RailItem {
             RailItem::Planner => icons::PLANNER,
             RailItem::Artifacts => icons::ARTIFACTS,
             RailItem::Evidence => icons::EVIDENCE,
+            RailItem::Brain => icons::BRAIN,
             RailItem::Usage => icons::SESSIONS,
             RailItem::Settings => icons::SETTINGS,
         }
@@ -90,9 +95,11 @@ impl RailItem {
         match self {
             RailItem::Sessions | RailItem::Files | RailItem::Git => RailKind::Side,
             RailItem::Search => RailKind::Command,
-            RailItem::Planner | RailItem::Artifacts | RailItem::Evidence | RailItem::Settings => {
-                RailKind::Screen
-            }
+            RailItem::Planner
+            | RailItem::Artifacts
+            | RailItem::Evidence
+            | RailItem::Brain
+            | RailItem::Settings => RailKind::Screen,
             RailItem::Usage => RailKind::Popover,
         }
     }
@@ -119,13 +126,20 @@ fn item_height(theme: &Theme, item: RailItem) -> f32 {
     }
 }
 
-pub fn layout(theme: &Theme, rect: Rect) -> [(RailItem, Rect); 9] {
+pub fn layout(theme: &Theme, rect: Rect) -> [(RailItem, Rect); 10] {
     let gap = theme.space.s2;
+    let heights: f32 = RailItem::ALL
+        .iter()
+        .map(|&item| item_height(theme, item))
+        .sum();
+    let gaps = gap * (RailItem::ALL.len() - 1) as f32;
+    // A short window makes every item a little lower so the two ends never meet.
+    let squeeze = ((rect.height() - gaps) / heights).clamp(0.0, 1.0);
     let mut top = rect.top();
     let mut bottom = rect.bottom();
-    let mut out = [(RailItem::Sessions, Rect::NOTHING); 9];
+    let mut out = [(RailItem::Sessions, Rect::NOTHING); 10];
     for (slot, item) in out.iter_mut().zip(RailItem::ALL) {
-        let height = item_height(theme, item);
+        let height = item_height(theme, item) * squeeze;
         let cell = if item.at_bottom() {
             Rect::NOTHING
         } else {
@@ -137,7 +151,7 @@ pub fn layout(theme: &Theme, rect: Rect) -> [(RailItem, Rect); 9] {
     }
     for (slot, item) in out.iter_mut().zip(RailItem::ALL).rev() {
         if item.at_bottom() {
-            let height = item_height(theme, item);
+            let height = item_height(theme, item) * squeeze;
             slot.1 = Rect::from_min_size(
                 pos2(rect.left(), bottom - height),
                 vec2(rect.width(), height),

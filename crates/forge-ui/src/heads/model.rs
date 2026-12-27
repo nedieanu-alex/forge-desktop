@@ -20,6 +20,8 @@ pub struct HeadUi {
     pub lines: HeadLines,
     pub tab: HeadTab,
     pub diff_asked: bool,
+    /// The agent's name, where the pair has told it.
+    agent_name: Option<String>,
     empty_diff_at: Option<(u32, u32, u32)>,
 }
 
@@ -32,8 +34,17 @@ impl HeadUi {
             lines: HeadLines::default(),
             tab: HeadTab::default(),
             diff_asked: false,
+            agent_name: None,
             empty_diff_at: None,
         }
+    }
+
+    /// What to call the head's agent. The five built-in ids are words already; another
+    /// agent goes by its name, and by its id only when the name is not known.
+    pub fn role_word(&self) -> &str {
+        self.agent_name
+            .as_deref()
+            .unwrap_or_else(|| self.row.role.as_str())
     }
 
     pub fn task(&self) -> String {
@@ -113,6 +124,24 @@ impl HeadsModel {
 
     pub fn set_pair(&mut self, pair: Option<PairView>) {
         self.pair = pair;
+        self.name_heads();
+    }
+
+    /// A name once heard stays: the person may choose another pair while heads work on.
+    fn name_heads(&mut self) {
+        let Some(pair) = &self.pair else {
+            return;
+        };
+        for head in self.heads.values_mut() {
+            let named = pair
+                .roles
+                .iter()
+                .filter(|role| !ROLES.iter().any(|own| own.id == role.id))
+                .find(|role| role.id == head.row.role);
+            if let Some(role) = named {
+                head.agent_name = Some(role.label.clone());
+            }
+        }
     }
 
     pub fn rows(&self) -> impl Iterator<Item = &HeadUi> {
@@ -187,6 +216,7 @@ impl HeadsModel {
             seen.insert(id, ());
         }
         self.heads.retain(|id, _| seen.contains_key(id));
+        self.name_heads();
     }
 
     pub fn apply_event(&mut self, event: &HeadEvent) {
@@ -205,6 +235,7 @@ impl HeadsModel {
                         format!("created as {}", head.slug.as_str()),
                     );
                 }
+                self.name_heads();
             }
             HeadEvent::Phase { head, phase } => {
                 if let Some(entry) = self.heads.get_mut(head) {

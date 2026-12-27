@@ -218,12 +218,14 @@ pub fn check_destination_now(current: &Path, dest: &Path) -> Result<(), MoveErro
 }
 
 pub fn check_pointer_writable(exe_dir: &Path) -> Result<(), MoveError> {
-    let probe = exe_dir.join(PROBE_FILE);
-    std::fs::write(&probe, b"forge")
+    let dir = crate::resolve::pointer_dir(exe_dir);
+    let probe = dir.join(PROBE_FILE);
+    std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(&probe, b"forge"))
         .and_then(|()| std::fs::remove_file(&probe))
         .map_err(|source| {
             MoveError::Pointer(PathsError::Pointer {
-                path: exe_dir.to_path_buf(),
+                path: dir.clone(),
                 source,
             })
         })

@@ -390,6 +390,8 @@ fn app_of(
             .unwrap_or_default(),
         original,
         opens_links,
+        loose: None,
+        refused: None,
         windows: u32::try_from(windows.len()).unwrap_or(u32::MAX),
         elevation: process.elevation,
         console: windows
@@ -399,6 +401,7 @@ fn app_of(
             pid,
             started: process.started,
             exe: process.exe,
+            judged: String::new(),
         },
     }
 }
@@ -1084,6 +1087,7 @@ impl WindowsPc {
             pid,
             started: process.started,
             exe: process.exe.clone(),
+            judged: String::new(),
         };
         if let Some(known) = locked(&self.originals).get(&id) {
             return known.clone();

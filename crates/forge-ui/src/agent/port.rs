@@ -13,6 +13,7 @@ use forge_core::agent::{
 use forge_core::hydra::{HeadCall, HeadReply};
 use forge_core::index::{IndexCall, IndexView};
 use forge_core::ipc::EngineInfo;
+use forge_core::ipc_brain::{BrainCall, BrainPage, BrainReply, LessonView};
 use forge_core::ipc_evidence::{
     EvidenceCall, EvidenceRefusal, EvidenceReply, InvestigationId, InvestigationRow,
     InvestigationView, ReadinessView,
@@ -118,6 +119,7 @@ pub enum PortOperation {
     Health,
     Pc,
     VoicePack,
+    Brain,
 }
 
 impl PortOperation {
@@ -305,6 +307,10 @@ pub enum PortOutcome {
     Evidence {
         call: EvidenceCall,
         reply: EvidenceReply,
+    },
+    Brain {
+        call: BrainCall,
+        reply: BrainReply,
     },
     Seo {
         call: SeoCall,
@@ -597,6 +603,8 @@ pub trait AgentPort: Send + 'static {
 
     fn pc(&mut self, call: PcCall) -> PortCommandId;
 
+    fn brain(&mut self, call: BrainCall) -> PortCommandId;
+
     /// Drain at most one small frame's worth of results and streamed events.
     fn drain_events(&mut self, budget: Duration) -> Vec<PortEvent>;
 
@@ -659,6 +667,10 @@ struct FakeLogInner {
     remote_calls: Vec<RemoteCall>,
     health_calls: Vec<HealthCall>,
     pc_calls: Vec<PcCall>,
+    brain_calls: Vec<BrainCall>,
+    brain_pages: Vec<BrainPage>,
+    brain_lessons: Vec<LessonView>,
+    brain_replies: VecDeque<Result<BrainReply, String>>,
     pc_lease: Option<PcLease>,
     pc_error: Option<String>,
     workspace_saves: Vec<ProjectId>,
@@ -694,6 +706,27 @@ impl FakeLog {
 
     pub fn view_calls(&self) -> Vec<forge_core::ipc_view::ViewCall> {
         self.with(|inner| inner.view_calls.clone())
+    }
+
+    pub fn brain_calls(&self) -> Vec<BrainCall> {
+        self.with(|inner| inner.brain_calls.clone())
+    }
+
+    /// What the Brain page answers, one page per scope.
+    pub fn set_brain_page(&self, page: BrainPage) {
+        self.with(|inner| {
+            inner.brain_pages.retain(|held| held.scope != page.scope);
+            inner.brain_pages.push(page);
+        });
+    }
+
+    pub fn set_brain_lessons(&self, lessons: Vec<LessonView>) {
+        self.with(|inner| inner.brain_lessons = lessons);
+    }
+
+    /// The answer to the next brain call, before the scripted pages and lessons.
+    pub fn push_brain_reply(&self, reply: Result<BrainReply, String>) {
+        self.with(|inner| inner.brain_replies.push_back(reply));
     }
 
     pub fn trashed(&self) -> Vec<PathBuf> {
@@ -1589,6 +1622,12 @@ impl FakePort {
 
     pub fn with_read(mut self, resource: &str, outcome: ReadOutcome) -> Self {
         self.reads.insert(resource.to_owned(), Ok(outcome));
+        self
+    }
+
+    /// The answer to a read of `resource` that asks for `id`.
+    pub fn with_read_of(mut self, resource: &str, id: &str, outcome: ReadOutcome) -> Self {
+        self.reads.insert(format!("{resource}#{id}"), Ok(outcome));
         self
     }
 
@@ -2897,9 +2936,14 @@ impl AgentPort for FakePort {
         person: forge_core::ipc::PersonTarget,
     ) -> PortCommandId {
         let params = json_params(params);
+        let of_id = params
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|id| self.reads.get(&format!("{resource}#{id}")));
+        let answer = of_id.or_else(|| self.reads.get(resource));
         self.log
             .with(|inner| inner.reads.push((resource.to_owned(), params, person)));
-        let result = match self.reads.get(resource) {
+        let result = match answer {
             Some(Ok(outcome)) => Ok(PortOutcome::Read {
                 resource: resource.to_owned(),
                 outcome: outcome.clone(),
@@ -2949,6 +2993,32 @@ impl AgentPort for FakePort {
         self.log.with(|inner| inner.plugin_calls.push(call.clone()));
         let reply = self.plugins.reply(call.clone());
         self.issue(PortOperation::Plugins, PortOutcome::Plugins { call, reply })
+    }
+
+    fn brain(&mut self, call: BrainCall) -> PortCommandId {
+        let scripted = self.log.with(|inner| {
+            inner.brain_calls.push(call.clone());
+            inner.brain_replies.pop_front().or_else(|| match &call {
+                BrainCall::Page { scope, .. } => inner
+                    .brain_pages
+                    .iter()
+                    .find(|page| page.scope == *scope)
+                    .map(|page| Ok(BrainReply::Page(Box::new(page.clone())))),
+                BrainCall::Lessons { ids } => Some(Ok(BrainReply::Lessons {
+                    lessons: inner
+                        .brain_lessons
+                        .iter()
+                        .filter(|view| ids.contains(&view.lesson.id))
+                        .cloned()
+                        .collect(),
+                })),
+                _ => None,
+            })
+        });
+        let result = scripted
+            .unwrap_or(Ok(BrainReply::Deleted { count: 0 }))
+            .map(|reply| PortOutcome::Brain { call, reply });
+        self.issue_result(PortOperation::Brain, result)
     }
 
     fn evidence(&mut self, call: EvidenceCall) -> PortCommandId {

@@ -3,6 +3,7 @@ pub mod approval;
 pub mod artifacts;
 pub mod assistant;
 pub mod bench;
+pub mod brain;
 pub mod browser;
 pub mod careful;
 pub mod catalogue;

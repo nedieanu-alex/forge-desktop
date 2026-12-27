@@ -40,6 +40,8 @@ struct Facts {
     lead: SessionId,
     id: HeadId,
     row: HeadRow,
+    /// What to call the head's agent.
+    role: String,
     present: bool,
     dot: StateDot,
     engine: String,
@@ -53,9 +55,11 @@ impl Facts {
         let row = live
             .map(|head| head.row.clone())
             .or_else(|| page.last.clone())?;
+        let role = live.map_or_else(|| row.role.as_str(), crate::heads::model::HeadUi::role_word);
         Some(Facts {
             lead,
             id,
+            role: role.to_owned(),
             present: live.is_some(),
             dot: live.map_or(StateDot::Idle, crate::team_panel::head_dot),
             engine: engine_effort(&row, &state.engines),
@@ -331,7 +335,7 @@ fn header(
     let row_h = theme.sizes.button;
     let cy = area.top() + theme.space.s12 + row_h / 2.0;
     let name = head_display_name(&facts.row);
-    let role = facts.row.role.as_str();
+    let role = facts.role.as_str();
     let (word, word_ink) = facts.state_text(theme, forge_core::now_ms());
     let name_font = font_semibold(theme.text.session_title);
     let dense = font_regular(theme.text.dense);
@@ -843,7 +847,7 @@ fn info_rows(state: &AgentState, facts: &Facts) -> Vec<(&'static str, &'static s
         }
     };
     rows.push(("state", "State", word.to_owned()));
-    rows.push(("role", "Role", row.role.as_str().to_owned()));
+    rows.push(("role", "Role", facts.role.clone()));
     let engine = row.spec.engine;
     let agent = row.spec.agent.as_ref();
     rows.push((

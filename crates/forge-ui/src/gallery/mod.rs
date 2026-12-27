@@ -11,6 +11,9 @@ mod scenes;
 mod seed;
 mod talk;
 
+/// The Brain pages and chat the pictures show, for tests too.
+pub use data::brain as brain_sample;
+
 use std::path::PathBuf;
 
 use egui::{Context, Key, Modifiers, Vec2, vec2};

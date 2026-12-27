@@ -2,10 +2,12 @@ use std::future::Future;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 
+#[cfg(any(windows, target_os = "macos"))]
+use eframe::egui_wgpu::{PrebuiltRenderer, Renderer, RendererOptions, WgpuSetupExisting};
 use eframe::egui_wgpu::{
-    PrebuiltRenderer, Renderer, RendererOptions, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew,
-    WgpuSetupExisting, WgpuSetupPending, WgpuSetupSender,
+    WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew, WgpuSetupPending, WgpuSetupSender,
 };
+#[cfg(any(windows, target_os = "macos"))]
 use eframe::wgpu;
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -76,6 +78,7 @@ fn create(setup: WgpuSetupCreateNew, sender: WgpuSetupSender) {
 #[cfg(not(any(windows, target_os = "macos")))]
 fn create(_setup: WgpuSetupCreateNew, _sender: WgpuSetupSender) {}
 
+#[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
 fn block_on<F: Future>(future: F) -> F::Output {
     struct Unpark(std::thread::Thread);
     impl Wake for Unpark {

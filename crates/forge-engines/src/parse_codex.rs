@@ -4,7 +4,7 @@
 //! - `thread.started` carries `thread_id`, the `exec resume` token.
 //! - `item.started`/`item.completed` wrap typed items: `command_execution` is a tool call
 //!   (input is the command string, output the aggregated output), `agent_message` is final
-//!   text, `reasoning` is final thinking.
+//!   text, `reasoning` is final thinking, `mcp_tool_call` and `web_search` are tool calls.
 //! - `turn.completed` carries cumulative usage. There is no cost field anywhere in exec
 //!   output, so cost stays `None`.
 
@@ -95,6 +95,40 @@ impl StreamParser for CodexParser {
                                 id,
                                 is_error: exit_code.is_some_and(|c| c != 0),
                                 output_summary: Some(ToolSummary::truncate(output)),
+                            });
+                        }
+                    }
+                    "mcp_tool_call" => {
+                        let field = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or("");
+                        if ty == "item.started" {
+                            let input = item.get("arguments").map(Value::to_string);
+                            out.push(EngineEvent::ToolCallStarted {
+                                id,
+                                name: format!("mcp__{}__{}", field("server"), field("tool")),
+                                input_summary: ToolSummary::truncate(
+                                    input.as_deref().unwrap_or(""),
+                                ),
+                            });
+                        } else {
+                            out.push(EngineEvent::ToolCallEnded {
+                                id,
+                                is_error: field("status") == "failed",
+                                output_summary: None,
+                            });
+                        }
+                    }
+                    "web_search" => {
+                        if ty == "item.completed" {
+                            let query = item.get("query").and_then(Value::as_str).unwrap_or("");
+                            out.push(EngineEvent::ToolCallStarted {
+                                id: id.clone(),
+                                name: "web_search".to_string(),
+                                input_summary: ToolSummary::truncate(query),
+                            });
+                            out.push(EngineEvent::ToolCallEnded {
+                                id,
+                                is_error: false,
+                                output_summary: None,
                             });
                         }
                     }

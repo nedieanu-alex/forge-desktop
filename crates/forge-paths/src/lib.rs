@@ -64,6 +64,9 @@ pub mod os;
 pub mod project;
 pub mod relocate;
 pub mod resolve;
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+mod xdg;
 
 /// Longest Unix socket path accepted (macOS `sun_path` is 104 bytes including the NUL).
 pub const MAX_SOCKET_PATH_BYTES: usize = 103;

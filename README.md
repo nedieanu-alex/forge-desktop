@@ -7,10 +7,11 @@
   <img alt="Interface: egui" src="https://img.shields.io/badge/UI-egui-FF8A3D?style=for-the-badge&labelColor=1A1917">
   <img alt="Windows" src="https://img.shields.io/badge/Windows-x64-5FD38A?style=for-the-badge&labelColor=1A1917">
   <img alt="macOS" src="https://img.shields.io/badge/macOS-Apple%20Silicon-5FD38A?style=for-the-badge&logo=apple&logoColor=white&labelColor=1A1917">
+  <img alt="Linux" src="https://img.shields.io/badge/Linux-x64-5FD38A?style=for-the-badge&logo=linux&logoColor=white&labelColor=1A1917">
   <br>
   <img alt="No telemetry" src="https://img.shields.io/badge/telemetry-none-F5B942?style=for-the-badge&labelColor=1A1917">
   <img alt="No account" src="https://img.shields.io/badge/account-not%20needed-F5B942?style=for-the-badge&labelColor=1A1917">
-  <img alt="Version 0.2.3, early" src="https://img.shields.io/badge/version-0.2.3%20early-B49CFF?style=for-the-badge&labelColor=1A1917">
+  <img alt="Version 0.3.0, early" src="https://img.shields.io/badge/version-0.3.0%20early-B49CFF?style=for-the-badge&labelColor=1A1917">
 </p>
 
 <h3 align="center">Forge is a desktop app that runs your AI coding agents as a team.</h3>
@@ -56,6 +57,10 @@ Pick **Hydra** in the message box and one agent becomes the lead. It plans the w
   <tr>
     <td valign="top"><h3>📈 SEO workspace</h3>Audit a site, see what matters most and hand the fixes to an agent.</td>
     <td valign="top"><h3>🔁 Automations</h3>Repeat the boring parts, with steps that wait for your approval.</td>
+  </tr>
+  <tr>
+    <td valign="top"><h3>💡 A brain</h3>Agents remember what cost them effort and the rules you give them. Read, change or delete every line.</td>
+    <td valign="top"><h3>🤝 Your own agents</h3>Make an agent once, with its own instructions and skills, and use it in any team and any project.</td>
   </tr>
   <tr>
     <td valign="top"><h3>🧰 Skill packs</h3>60 ready-made skills for engineering, blogging, ads and SEO. Bring your own too.</td>
@@ -108,7 +113,7 @@ Forge finds the agents installed on your computer and uses them with your own si
 
 ## Build it
 
-You need [Rust](https://rustup.rs) and the usual C++ tools: Visual Studio Build Tools on Windows, Xcode Command Line Tools on a Mac. The right Rust version is picked up by itself.
+You need [Rust](https://rustup.rs) and the usual C++ tools: Visual Studio Build Tools on Windows, Xcode Command Line Tools on a Mac. The right Rust version is picked up by itself. Building on a Linux computer has not been tried yet; the Linux downloads are built from this same code.
 
 ```sh
 git clone https://github.com/nedieanu-alex/forge-desktop.git
@@ -143,7 +148,7 @@ If something breaks or you have an idea, open an issue. Pull requests from a for
 
 ## Status
 
-Forge is young, and version 0.2.3 says so. Windows is where it is built and tested most. **The Mac version of 0.2.3 is experimental:** nobody has run it on a Mac yet. If it does not start, [0.1.1](https://github.com/nedieanu-alex/forge-desktop/releases/tag/v0.1.1) does. Expect rough edges.
+Forge is young, and version 0.3.0 says so. Windows is where it is built and tested most. **Linux is new and experimental**, and the Mac version is tried less than the Windows one. If something doesn't work there, please open an issue. Expect rough edges.
 
 ## Licence
 

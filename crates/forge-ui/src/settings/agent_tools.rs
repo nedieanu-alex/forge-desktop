@@ -172,7 +172,7 @@ pub fn show(ui: &mut Ui, state: &mut State, port: &mut dyn AgentPort, cx: &mut C
             &theme,
             "subagent_*",
             "Only for the lead of a Hydra pair",
-            Some(("agent_tools.goto.pairs", "Hydra pairs", Page::Pairs)),
+            Some(("agent_tools.goto.pairs", "Agents and pairs", Page::Agents)),
             cx.goto,
         );
         kit::row_line(ui, &theme);

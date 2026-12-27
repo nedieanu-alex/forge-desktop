@@ -12,12 +12,22 @@ pub struct PcSeen {
     pub pid: u32,
     pub started: u64,
     pub exe: PathBuf,
+    #[serde(default)]
+    pub judged: String,
+    /// The card was made for a program in a folder the user can write to.
+    #[serde(default)]
+    pub loose: bool,
     pub turn: TurnId,
 }
 
 impl PcSeen {
     pub fn print(&self) -> String {
-        format!("{}:{}:{}", self.pid, self.started, self.exe.display())
+        let mut print = format!("{}:{}:{}", self.pid, self.started, self.exe.display());
+        if !self.judged.is_empty() {
+            print.push(':');
+            print.push_str(&self.judged);
+        }
+        print
     }
 }
 

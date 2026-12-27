@@ -132,8 +132,44 @@ fn lands_under(path: &Path, roots: &[PathBuf]) -> bool {
         .any(|root| path.starts_with(root) || real.starts_with(resolved(root)))
 }
 
-fn pointer_file(exe_dir: &Path) -> PathBuf {
-    exe_dir.join(POINTER_FILE_NAME)
+/// Where the pointer file lives: next to the program. On Linux a program in a folder the user
+/// cannot write (a system package) keeps it in their configuration folder instead.
+pub fn pointer_dir(exe_dir: &Path) -> PathBuf {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        pointer_dir_in(exe_dir, crate::xdg::config_home())
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        exe_dir.to_path_buf()
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn pointer_dir_in(exe_dir: &Path, config: Option<PathBuf>) -> PathBuf {
+    let probe = exe_dir.join(format!(".forge-probe-{}", std::process::id()));
+    let writable = || {
+        let made = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+            .is_ok();
+        if made {
+            let _ = std::fs::remove_file(&probe);
+        }
+        made
+    };
+    match config {
+        Some(config) if !exe_dir.join(POINTER_FILE_NAME).exists() && !writable() => {
+            config.join("forge")
+        }
+        _ => exe_dir.to_path_buf(),
+    }
+}
+
+/// The pointer file itself.
+pub fn pointer_file(exe_dir: &Path) -> PathBuf {
+    pointer_dir(exe_dir).join(POINTER_FILE_NAME)
 }
 
 fn parse_pointer(text: &str) -> Option<PointerRecord> {
@@ -170,8 +206,9 @@ pub fn write_pointer_record(
     data: &DataDir,
     c_confirmed: bool,
 ) -> Result<(), PathsError> {
-    let file = pointer_file(exe_dir);
-    let tmp = exe_dir.join(format!("{POINTER_FILE_NAME}.tmp"));
+    let dir = pointer_dir(exe_dir);
+    let file = dir.join(POINTER_FILE_NAME);
+    let tmp = dir.join(format!("{POINTER_FILE_NAME}.tmp"));
     let mut text = format!("{}\n", data.root().display());
     if c_confirmed {
         text.push_str(C_CONFIRMED_LINE);
@@ -181,6 +218,7 @@ pub fn write_pointer_record(
         path: file.clone(),
         source,
     };
+    std::fs::create_dir_all(&dir).map_err(fail)?;
     std::fs::write(&tmp, text).map_err(fail)?;
     std::fs::rename(&tmp, &file).map_err(|source| {
         let _ = std::fs::remove_file(&tmp);

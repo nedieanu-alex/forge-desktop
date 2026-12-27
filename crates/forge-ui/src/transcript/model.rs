@@ -6,13 +6,20 @@
 use std::collections::{HashMap, HashSet};
 
 use forge_core::agent::{AgentEvent, AgentMode, TurnId};
+use forge_core::brain::LessonId;
 use forge_core::engine::{
     EngineErrorKind, EngineEvent, EngineKind, TimeoutKind, TokenUsage, TurnEnd,
 };
+use forge_core::ipc_brain::{
+    BrainCall, BrainReply, GIVEN_KIND, GivenEvent, LEARNED_KIND, LearnedEvent, LessonView,
+};
+use forge_core::ipc_m8::SKILLS_MISSING_KIND;
 use forge_core::{Event, UnixMs};
 
 use crate::transcript::blocks::{Block, NoticeKind, PlanStep, ToolCallRow, ToolGroup};
+use crate::transcript::lessons::{self, LearnedRow};
 use crate::transcript::markdown::MdDoc;
+use crate::transcript::missing::MissingNote;
 use crate::transcript::paths::PathChecker;
 use crate::transcript::tool_kind::{ToolKind, delegate_summary};
 
@@ -20,6 +27,15 @@ use crate::transcript::tool_kind::{ToolKind, delegate_summary};
 pub enum TranscriptEventError {
     #[error("invalid {kind} payload: {message}")]
     InvalidPayload { kind: String, message: String },
+}
+
+fn payload<T: serde::de::DeserializeOwned>(event: &Event) -> Result<T, TranscriptEventError> {
+    serde_json::from_value(event.payload.clone()).map_err(|err| {
+        TranscriptEventError::InvalidPayload {
+            kind: event.kind.clone(),
+            message: err.to_string(),
+        }
+    })
 }
 
 #[derive(Debug)]
@@ -37,6 +53,9 @@ struct TurnFold {
     usage: TokenUsage,
     checkpoint: Option<u32>,
     plan_card_made: bool,
+    ended: bool,
+    /// Lessons learned while the turn ran; their rows close the turn.
+    learned: Vec<LearnedRow>,
     prompt: String,
     attachments: Vec<std::path::PathBuf>,
 }
@@ -71,6 +90,8 @@ impl TurnFold {
             usage: TokenUsage::default(),
             checkpoint: None,
             plan_card_made: false,
+            ended: false,
+            learned: Vec::new(),
             prompt: String::new(),
             attachments: Vec::new(),
         }
@@ -88,6 +109,10 @@ pub struct TranscriptModel {
     files: PathChecker,
     retry: Option<RetryOffer>,
     heads_started: usize,
+    /// The learned rows may no longer say what the brain holds.
+    lessons_stale: bool,
+    /// The notes about missing skills may be answered by now.
+    skills_stale: bool,
 }
 
 impl TranscriptModel {
@@ -152,6 +177,25 @@ impl TranscriptModel {
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("turn notice");
             self.push_notice(NoticeKind::Info, message.to_owned());
+            return Ok(true);
+        }
+        if event.kind == GIVEN_KIND {
+            let given: GivenEvent = payload(event)?;
+            self.revision += 1;
+            self.show_given(given);
+            return Ok(true);
+        }
+        if event.kind == LEARNED_KIND {
+            let learned: LearnedEvent = payload(event)?;
+            self.revision += 1;
+            self.show_learned(learned);
+            return Ok(true);
+        }
+        if event.kind == SKILLS_MISSING_KIND {
+            let note: MissingNote = payload(event)?;
+            self.revision += 1;
+            self.skills_stale = true;
+            self.push_block(Block::SkillsMissing(Box::new(note)));
             return Ok(true);
         }
         if event.kind.starts_with("engine.") {
@@ -234,6 +278,7 @@ impl TranscriptModel {
                 fold.attachments = attachments.clone();
                 self.retry = None;
                 self.turns.insert(*turn, fold);
+                self.close_open_lessons(*turn);
                 self.current_turn = Some(*turn);
                 if let Some(plan_n) = approves_plan {
                     self.approving_turns.insert(*turn, *plan_n);
@@ -626,6 +671,7 @@ impl TranscriptModel {
             return;
         };
         state.usage = *usage;
+        state.ended = true;
         let mode = state.mode;
         let engine = state.engine;
         let agent = state.agent.clone();
@@ -693,6 +739,162 @@ impl TranscriptModel {
         {
             self.complete_plan(plan_n);
         }
+        self.push_learned(turn);
+    }
+
+    fn turn_numbered(&self, n: u32) -> Option<TurnId> {
+        self.current_turn
+            .filter(|turn| self.turns.get(turn).is_some_and(|fold| fold.n == n))
+            .or_else(|| {
+                self.turns
+                    .iter()
+                    .filter(|(_, fold)| fold.n == n)
+                    .max_by_key(|(_, fold)| fold.block_indices.first().copied())
+                    .map(|(turn, _)| *turn)
+            })
+    }
+
+    fn show_given(&mut self, given: GivenEvent) {
+        if given.lessons.is_empty() {
+            return;
+        }
+        let block = Block::LessonsGiven {
+            lessons: given.lessons,
+            expanded: false,
+            rewound: false,
+        };
+        match self.turn_numbered(given.turn) {
+            Some(turn) => self.push_turn_block(turn, block),
+            None => self.push_block(block),
+        };
+    }
+
+    fn show_learned(&mut self, learned: LearnedEvent) {
+        let mut row = LearnedRow::new(learned.lesson, learned.waiting);
+        row.why = learned.why;
+        self.lessons_stale = true;
+        let open = self
+            .turn_numbered(learned.turn)
+            .filter(|turn| self.turns.get(turn).is_some_and(|fold| !fold.ended));
+        match open.and_then(|turn| self.turns.get_mut(&turn)) {
+            Some(fold) => fold.learned.push(row),
+            None => {
+                self.push_block(Block::Learned(Box::new(row)));
+            }
+        }
+    }
+
+    fn push_learned(&mut self, turn: TurnId) {
+        let Some(fold) = self.turns.get_mut(&turn) else {
+            return;
+        };
+        for row in std::mem::take(&mut fold.learned) {
+            self.push_turn_block(turn, Block::Learned(Box::new(row)));
+        }
+    }
+
+    /// A turn that never reported its end still shows what it learned.
+    fn close_open_lessons(&mut self, next: TurnId) {
+        let mut open: Vec<(u32, TurnId)> = self
+            .turns
+            .iter()
+            .filter(|(turn, fold)| **turn != next && !fold.learned.is_empty())
+            .map(|(turn, fold)| (fold.n, *turn))
+            .collect();
+        open.sort_unstable_by_key(|(n, _)| *n);
+        for (_, turn) in open {
+            self.push_learned(turn);
+        }
+    }
+
+    fn learned_rows(&mut self) -> impl Iterator<Item = &mut LearnedRow> {
+        let waiting = self.turns.values_mut().flat_map(|fold| &mut fold.learned);
+        self.blocks
+            .iter_mut()
+            .filter_map(|block| match block {
+                Block::Learned(row) => Some(&mut **row),
+                _ => None,
+            })
+            .chain(waiting)
+    }
+
+    fn skill_notes(&mut self) -> impl Iterator<Item = &mut MissingNote> {
+        self.blocks.iter_mut().filter_map(|block| match block {
+            Block::SkillsMissing(note) => Some(&mut **note),
+            _ => None,
+        })
+    }
+
+    pub fn mark_skills_stale(&mut self) {
+        self.skills_stale = true;
+    }
+
+    /// Whether the skills have to be read again for a note that is still asking.
+    pub fn take_stale_skills(&mut self) -> bool {
+        std::mem::take(&mut self.skills_stale) && self.skill_notes().any(|note| !note.done)
+    }
+
+    pub fn refresh_skills(&mut self, usable: &std::collections::BTreeSet<String>) {
+        for note in self.skill_notes() {
+            note.refresh(usable);
+        }
+        self.revision += 1;
+    }
+
+    pub fn skills_refused(&mut self, why: &str) {
+        for note in self.skill_notes().filter(|note| note.asked) {
+            note.asked = false;
+            note.problem = Some(why.to_owned());
+        }
+        self.revision += 1;
+    }
+
+    pub fn mark_lessons_stale(&mut self) {
+        self.lessons_stale = true;
+    }
+
+    /// The lessons to ask the brain about, once each time the rows fall behind.
+    pub fn take_stale_lessons(&mut self) -> Vec<LessonId> {
+        if !std::mem::take(&mut self.lessons_stale) {
+            return Vec::new();
+        }
+        self.learned_rows()
+            .flat_map(|row| [Some(row.lesson.id), row.replaces])
+            .flatten()
+            .collect()
+    }
+
+    pub fn refresh_lessons(&mut self, asked: &[LessonId], found: &[LessonView]) {
+        let mut more = false;
+        let held = |id| found.iter().find(|view| view.lesson.id == id);
+        for row in self.learned_rows() {
+            let id = row.lesson.id;
+            if asked.contains(&id) {
+                row.refresh(held(id));
+            }
+            match row.replaces {
+                Some(old) if asked.contains(&old) => {
+                    row.replaced = held(old).map(|view| view.lesson.text.clone());
+                }
+                // Its text was not asked for yet: the next round asks for both.
+                Some(_) => more |= row.replaced.is_none() && asked.contains(&id),
+                None => {}
+            }
+        }
+        self.lessons_stale |= more;
+        self.revision += 1;
+    }
+
+    pub fn lesson_answered(&mut self, call: &BrainCall, reply: &BrainReply) {
+        let Some(id) = lessons::lesson_of(call) else {
+            return;
+        };
+        for row in self.learned_rows() {
+            if row.lesson.id == id {
+                row.answered(call, reply);
+            }
+        }
+        self.revision += 1;
     }
 
     fn make_plan_card(&mut self, turn: TurnId) {
@@ -845,6 +1047,28 @@ impl TranscriptModel {
                 }
                 Block::Heads { floor, .. } => {
                     out.push_str(&format!("heads: rows={floor}\n"));
+                }
+                Block::SkillsMissing(note) => {
+                    out.push_str(&format!("skills: done={} {}\n", note.done, note.title()));
+                }
+                Block::LessonsGiven {
+                    lessons, rewound, ..
+                } => {
+                    out.push_str(&format!("lessons{}: {}\n", mark(*rewound), lessons.len()));
+                }
+                Block::Learned(row) => {
+                    out.push_str(&format!(
+                        "learned: waiting={} gone={:?} {}\n",
+                        row.waiting,
+                        row.gone,
+                        one_line(&row.lesson.text)
+                    ));
+                    if let Some(old) = &row.replaced {
+                        out.push_str(&format!("learned replaces: {}\n", one_line(old)));
+                    }
+                    if let Some(problem) = &row.problem {
+                        out.push_str(&format!("learned problem: {}\n", one_line(problem)));
+                    }
                 }
                 Block::AskFooter {
                     engine,

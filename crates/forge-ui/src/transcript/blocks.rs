@@ -9,7 +9,9 @@ use crate::kit::StateDot;
 use crate::theme::{Theme, font_regular, font_semibold};
 use crate::transcript::copy::{copy_icon, copy_labelled};
 use crate::transcript::heads_block::{self, HeadsEnv};
+use crate::transcript::lessons::{self, LearnedRow};
 use crate::transcript::markdown::{MdDoc, MdEnv, estimate_height, render_markdown_in};
+use crate::transcript::missing::{self, Gap, MissingNote};
 use crate::transcript::paths::PathChecker;
 use crate::transcript::tool_kind::{ToolKind, ordered_kinds};
 use crate::transcript::tool_label::tool_label;
@@ -236,6 +238,14 @@ pub enum Block {
         floor: usize,
         shown: Option<usize>,
     },
+    /// What the brain gave the turn before it started.
+    LessonsGiven {
+        lessons: Vec<forge_core::ipc_brain::LessonCard>,
+        expanded: bool,
+        rewound: bool,
+    },
+    Learned(Box<LearnedRow>),
+    SkillsMissing(Box<MissingNote>),
 }
 
 impl Block {
@@ -249,8 +259,14 @@ impl Block {
             | Block::ToolGroup { rewound, .. }
             | Block::PlanCard { rewound, .. }
             | Block::GoalCheck { rewound, .. }
-            | Block::AskFooter { rewound, .. } => *rewound = true,
-            Block::CheckpointRow { .. } | Block::Notice { .. } | Block::Heads { .. } => {}
+            | Block::AskFooter { rewound, .. }
+            | Block::LessonsGiven { rewound, .. } => *rewound = true,
+            Block::CheckpointRow { .. }
+            | Block::Notice { .. }
+            | Block::Heads { .. }
+            // A rewind gives the files back; the lesson stays in the brain.
+            | Block::Learned(_)
+            | Block::SkillsMissing(_) => {}
         }
     }
 }
@@ -278,6 +294,10 @@ pub enum TranscriptAction {
     FocusHead {
         head: forge_core::hydra::HeadId,
     },
+    /// Keep, refuse, undo or correct a lesson from its row in the chat.
+    Lesson(forge_core::ipc_brain::BrainCall),
+    /// Turn on the skills an agent started without.
+    TurnOnSkills(Vec<Gap>),
 }
 
 fn muted(text: &str, theme: &Theme, size: f32) -> RichText {
@@ -800,6 +820,22 @@ pub fn show_block(
             );
             label.on_hover_text(text.as_str());
         }
+        Block::LessonsGiven {
+            lessons: cards,
+            expanded,
+            rewound,
+        } => lessons::given_block(ui, theme, cards, expanded, *rewound, index),
+        Block::SkillsMissing(note) => {
+            if let Some(gaps) = missing::missing_block(ui, theme, note, index) {
+                note.asked = true;
+                actions.push(TranscriptAction::TurnOnSkills(gaps));
+            }
+        }
+        Block::Learned(row) => {
+            if let Some(call) = lessons::learned_block(ui, theme, row) {
+                actions.push(TranscriptAction::Lesson(call));
+            }
+        }
         Block::Notice { kind, text } => {
             let colour = match kind {
                 NoticeKind::Info => theme.colors.text_muted,
@@ -897,6 +933,13 @@ pub fn estimate_block_height(block: &Block, width: f32, theme: &Theme) -> f32 {
             (steps.len() + 2) as f32 * theme.text.dense * theme.text.line + 2.0 * theme.space.s12
         }
         Block::Notice { .. } | Block::GoalCheck { .. } => line,
+        Block::LessonsGiven {
+            lessons: cards,
+            expanded,
+            ..
+        } => lessons::estimate_given(cards.len(), *expanded, theme),
+        Block::Learned(_) => lessons::estimate_learned(theme),
+        Block::SkillsMissing(note) => missing::estimate_missing(note, theme),
         Block::Heads { floor, shown } => {
             heads_block::height(theme, heads_block::rows_shown(*floor, *shown), width)
         }
